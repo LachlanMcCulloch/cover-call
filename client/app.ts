@@ -1,0 +1,391 @@
+interface QueueBook {
+  id: number;
+  title: string;
+  author: string;
+  pinned: boolean;
+  comparisons: number;
+  cover: string | null;
+}
+interface State {
+  revision: number;
+  queue: QueueBook[];
+  matchup: [number, number] | null;
+  comparisons: number;
+  compared: number;
+  archived: number;
+  lastSuccess: string | null;
+  stale: boolean;
+  refreshError: string | null;
+  canUndo: boolean;
+  canRetry: boolean;
+}
+
+function element<T extends HTMLElement>(id: string): T { return document.getElementById(id) as T; }
+function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+const matchup = element('matchup');
+const queueList = element<HTMLOListElement>('queue-list');
+const refreshButton = element<HTMLButtonElement>('refresh');
+const undoButton = element<HTMLButtonElement>('undo');
+const skipButton = element<HTMLButtonElement>('skip');
+const dialog = element<HTMLDialogElement>('move-dialog');
+const moveRank = element<HTMLInputElement>('move-rank');
+let state: State | null = null;
+let busy = false;
+let refreshing = false;
+let movedId: number | null = null;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const hint = element('matchup-hint');
+const coverLoads = new WeakMap<HTMLImageElement, Promise<void>>();
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+type ActionPayload = { type: 'vote'; winner: number } | { type: 'skip' | 'undo' | 'retry' } | { type: 'move'; id: number; rank: number } | { type: 'release'; id: number };
+
+function cover(book: QueueBook, large: boolean) {
+  const frame = make('span', 'cover');
+  const placeholder = make('span', 'cover-placeholder');
+  placeholder.append(make('span', 'placeholder-title', book.title), make('span', 'placeholder-author', book.author));
+  if (large) placeholder.append(make('span', 'cover-label', 'Cover unavailable'));
+  placeholder.setAttribute('aria-hidden', 'true');
+  frame.append(placeholder);
+  if (book.cover) {
+    const img = make('img');
+    img.alt = '';
+    img.loading = large ? 'eager' : 'lazy';
+    img.decoding = 'async';
+    img.addEventListener('error', () => img.remove(), { once: true });
+    if (large) img.classList.add('cover-loading');
+    img.src = book.cover;
+    frame.append(img);
+    if (large) {
+      coverLoads.set(img, img.decode().then(() => {
+        img.classList.remove('cover-loading');
+      }, () => img.remove()));
+    }
+  }
+  return frame;
+}
+
+function choice(book: QueueBook) {
+  const button = make('button', 'book-choice');
+  button.type = 'button';
+  button.dataset.bookId = String(book.id);
+  button.setAttribute('aria-label', `Choose ${book.title} by ${book.author}`);
+  const info = make('span', 'choice-info');
+  info.append(make('span', 'book-title', book.title), make('span', 'book-author', book.author));
+  button.append(cover(book, true), info);
+  button.addEventListener('click', async event => {
+    const keyboard = event.detail === 0;
+    await action({ type: 'vote', winner: book.id });
+    if (keyboard) matchup.querySelector<HTMLButtonElement>('.book-choice')?.focus();
+  });
+  return button;
+}
+
+function reportError(message = '') {
+  const error = element('action-error');
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+function renderStatus() {
+  const status = element('sync-status');
+  const error = element('sync-error');
+  const dot = make('span', `status-dot${state?.stale ? ' stale' : ''}`);
+  let message = 'Awaiting sync';
+  if (refreshing) message = 'Refreshing…';
+  else if (state?.stale) message = state.lastSuccess ? 'Library is stale' : 'Library unavailable';
+  else if (state?.lastSuccess) message = 'Synced';
+  status.title = state?.lastSuccess ? `Last successful refresh: ${new Date(state.lastSuccess).toLocaleString()}` : '';
+  if (status.textContent !== message) status.replaceChildren(dot, document.createTextNode(message));
+  error.hidden = !state?.stale;
+  if (state?.stale) {
+    const last = state.lastSuccess ? ` Showing the saved queue from ${new Date(state.lastSuccess).toLocaleString()}.` : '';
+    error.textContent = `${state.refreshError ?? 'Refresh failed.'}${last}`;
+  }
+}
+
+function controls() {
+  refreshButton.disabled = busy || refreshing;
+  refreshButton.textContent = '↻';
+  refreshButton.setAttribute('aria-label', refreshing ? 'Refreshing library' : 'Refresh library');
+  undoButton.disabled = busy || refreshing || !state?.canUndo;
+  skipButton.disabled = busy || refreshing || !state?.matchup;
+  document.querySelectorAll<HTMLButtonElement>('.book-choice, .queue-controls button, .empty button').forEach(button => {
+    button.disabled = busy || refreshing;
+  });
+  renderStatus();
+}
+
+function openMove(book: QueueBook, rank: number) {
+  movedId = book.id;
+  element('move-title').textContent = book.title;
+  moveRank.value = String(rank);
+  moveRank.max = String(state?.queue.length ?? 1);
+  dialog.showModal();
+  moveRank.focus();
+}
+
+function queueRow(book: QueueBook, index: number) {
+  const row = make('li', 'queue-row');
+  row.dataset.bookId = String(book.id);
+  const meta = make('div', 'queue-meta');
+  meta.append(make('span', 'queue-title', book.title), make('span', 'queue-author', book.author));
+  const status = book.pinned ? 'manual' : book.comparisons ? 'compared' : 'provisional';
+  const badge = make('span', `book-status ${status}`);
+  const comparedLabel = book.comparisons ? `${book.comparisons} ${book.comparisons === 1 ? 'comparison' : 'comparisons'}` : 'Provisional';
+  const label = book.pinned ? `Held in place${book.comparisons ? ` · ${comparedLabel}` : ''}` : comparedLabel;
+  badge.append(make('i', `legend-dot ${status}`), document.createTextNode(label));
+  meta.append(badge);
+  const controls = make('div', 'queue-controls');
+  const move = make('button', '', 'Move');
+  move.type = 'button';
+  move.setAttribute('aria-label', `Move ${book.title}`);
+  move.addEventListener('click', () => openMove(book, index + 1));
+  controls.append(move);
+  if (book.pinned) {
+    const release = make('button', '', 'Release');
+    release.type = 'button';
+    release.setAttribute('aria-label', `Release ${book.title}`);
+    release.addEventListener('click', () => void action({ type: 'release', id: book.id }));
+    controls.append(release);
+  }
+  row.append(make('span', 'rank', String(index + 1)), cover(book, false), meta, controls);
+  return row;
+}
+
+function pairContent(current: State | null) {
+  if (!current?.matchup) return null;
+  return JSON.stringify(current.matchup.map(id => {
+    const book = current.queue.find(b => b.id === id);
+    return book && [book.id, book.title, book.author, book.cover];
+  }));
+}
+
+function resetTransition() {
+  matchup.classList.remove('voting');
+  matchup.querySelectorAll('.chosen').forEach(book => book.classList.remove('chosen'));
+  hint.classList.remove('selected');
+  hint.textContent = state?.matchup ? 'Tap either cover to choose.' : '';
+  hint.hidden = !state?.matchup;
+}
+
+function queuePositions(): Map<string, number> {
+  const positions = new Map<string, number>();
+  if (reducedMotion.matches) return positions;
+  const top = queueList.getBoundingClientRect().top;
+  for (const row of queueList.children) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom >= -150 && rect.top <= window.innerHeight + 150) {
+      positions.set((row as HTMLElement).dataset.bookId!, rect.top - top);
+    }
+  }
+  return positions;
+}
+
+function animateQueue(positions: Map<string, number>) {
+  if (reducedMotion.matches || !positions.size) return;
+  const top = queueList.getBoundingClientRect().top;
+  for (const row of queueList.children) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom < -150 || rect.top > window.innerHeight + 150) continue;
+    const previous = positions.get((row as HTMLElement).dataset.bookId!);
+    if (previous === undefined) continue;
+    const difference = previous - (rect.top - top);
+    if (Math.abs(difference) > 1) row.animate(
+      [{ transform: `translateY(${difference}px)` }, { transform: 'translateY(0)' }],
+      { duration: 420, easing: 'cubic-bezier(.16,.85,.3,1)' },
+    );
+  }
+}
+
+function buildChoices(current: State): HTMLButtonElement[] {
+  return (current.matchup ?? []).map(id => current.queue.find(book => book.id === id))
+    .filter((book): book is QueueBook => !!book).map(choice);
+}
+
+async function prepareChoices(next: State): Promise<HTMLButtonElement[] | undefined> {
+  if (!next.matchup || pairContent(state) === pairContent(next)) return;
+  const cards = buildChoices(next);
+  const loads = cards.flatMap(card => Array.from(card.querySelectorAll('img'), img => coverLoads.get(img)));
+  // Keep the outgoing pair on screen until the incoming cover images are decoded.
+  // A slow/unavailable cover must still allow the saved choice to advance.
+  await Promise.race([Promise.all(loads), wait(900)]);
+  return cards;
+}
+
+function retainOutgoing(): HTMLElement {
+  // Reparent the already decoded covers into a temporary visual-only layer.
+  // Their final selection pose stays visible while the next pair enters beneath.
+  const outgoing = make('div', 'matchup outgoing-deck');
+  if (matchup.classList.contains('voting')) outgoing.classList.add('voting');
+  outgoing.setAttribute('aria-hidden', 'true');
+  outgoing.inert = true;
+  outgoing.append(...Array.from(matchup.children));
+  element('matchup-stage').append(outgoing);
+  return outgoing;
+}
+
+async function finishEntrance(outgoing?: HTMLElement) {
+  try {
+    if (!matchup.classList.contains('dealing') && !outgoing) return;
+    if (!reducedMotion.matches) {
+      const animations = [...matchup.getAnimations({ subtree: true }), ...(outgoing?.getAnimations({ subtree: true }) ?? [])];
+      await Promise.race([Promise.allSettled(animations.map(animation => animation.finished)), wait(700)]);
+    }
+  } finally {
+    outgoing?.remove();
+    matchup.classList.remove('dealing');
+  }
+}
+
+function render(next: State, prepared?: HTMLButtonElement[], positions = queuePositions()) {
+  if (state && next.revision < state.revision) return;
+  const previousPair = pairContent(state);
+  state = next;
+  const pairChanged = previousPair !== pairContent(state);
+  resetTransition();
+  const { queue } = state;
+  element('nav-count').textContent = String(queue.length);
+  element('queue-count').textContent = `${queue.length} ${queue.length === 1 ? 'book' : 'books'}`;
+  const progress = element('progress');
+  progress.replaceChildren(make('strong', '', `${state.compared} of ${queue.length}`), document.createTextNode(' compared'));
+  const meter = element<HTMLProgressElement>('compare-progress');
+  meter.max = Math.max(queue.length, 1);
+  meter.value = state.compared;
+  const held = queue.filter(book => book.pinned).length;
+  const provisional = queue.filter(book => !book.pinned && !book.comparisons).length;
+  element('queue-description').textContent = `${state.compared} compared · ${provisional} provisional${held ? ` · ${held} held` : ''}`;
+  if (state.matchup && (pairChanged || !matchup.querySelector('.book-choice'))) {
+    matchup.classList.remove('dealing');
+    matchup.replaceChildren(...(prepared ?? buildChoices(state)));
+    matchup.classList.add('dealing');
+  } else if (!state.matchup) {
+    matchup.classList.remove('dealing');
+    const empty = make('div', 'empty');
+    const heading = !queue.length ? 'Your queue is empty' : queue.length === 1 ? 'One book is ready' : 'You’re all caught up';
+    empty.append(make('strong', '', heading));
+    let message = 'Refresh to discover more unstarted books.';
+    if (queue.length > 1) message = state.canRetry ? 'Revisit your skipped matchups whenever you’re ready.' : 'Your queue is ready to read. You can still move books or release held positions.';
+    empty.append(document.createTextNode(message));
+    if (state.canRetry) {
+      empty.append(document.createElement('br'));
+      const retry = make('button', '', 'Revisit skipped matchups');
+      retry.addEventListener('click', () => void action({ type: 'retry' }));
+      empty.append(retry);
+    }
+    matchup.replaceChildren(empty);
+  }
+  const rows = document.createDocumentFragment();
+  queue.forEach((book, index) => rows.append(queueRow(book, index)));
+  queueList.replaceChildren(rows);
+  animateQueue(positions);
+  element('queue-empty').hidden = queue.length > 0;
+  element('queue-empty').textContent = state.lastSuccess ? 'No eligible books in the selected libraries.' : 'Your library will appear here after refresh.';
+  const archive = element('archive-count');
+  archive.hidden = !state.archived;
+  archive.textContent = `${state.archived} ${state.archived === 1 ? 'book' : 'books'} archived · ranking history saved`;
+  controls();
+}
+
+async function json(path: string, payload?: object) {
+  const response = await fetch(path, payload ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {});
+  const result = await response.json();
+  if (!response.ok) {
+    if (response.status === 409 && result.state) render(result.state);
+    throw new Error(result.error ?? 'Something went wrong.');
+  }
+  return result as State;
+}
+
+function showActionFeedback(payload: ActionPayload): Promise<void> {
+  let duration = 0;
+  matchup.classList.remove('dealing');
+  if (payload.type === 'vote') {
+    hint.classList.add('selected');
+    hint.textContent = 'Selected';
+    matchup.classList.add('voting');
+    matchup.querySelector<HTMLElement>(`.book-choice[data-book-id="${payload.winner}"]`)?.classList.add('chosen');
+    duration = 410;
+  } else if (payload.type === 'skip') {
+    hint.textContent = 'Skipping matchup…';
+    duration = 0;
+  }
+  return wait(reducedMotion.matches ? 0 : duration);
+}
+
+async function action(payload: ActionPayload) {
+  if (!state || busy || refreshing) return;
+  busy = true;
+  controls();
+  reportError();
+  const feedback = showActionFeedback(payload);
+  let outgoing: HTMLElement | undefined;
+  try {
+    const saved = json('/api/action', { ...payload, revision: state.revision }).then(async next => ({ next, prepared: await prepareChoices(next) }));
+    const [{ next, prepared }] = await Promise.all([saved, feedback]);
+    const changed = pairContent(state) !== pairContent(next);
+    const positions = queuePositions();
+    outgoing = changed && state.matchup && !reducedMotion.matches ? retainOutgoing() : undefined;
+    render(next, prepared, positions);
+    await finishEntrance(outgoing);
+  } catch (error) {
+    resetTransition();
+    reportError(error instanceof Error ? error.message : 'Could not save your choice.');
+  } finally { outgoing?.remove(); busy = false; controls(); }
+}
+
+async function refresh() {
+  if (busy || refreshing) return;
+  refreshing = true;
+  controls();
+  reportError();
+  try {
+    const next = await json('/api/refresh', {});
+    render(next, await prepareChoices(next));
+    await finishEntrance();
+  }
+  catch { reportError('Could not contact Cover Call. Try refreshing again.'); }
+  finally { refreshing = false; controls(); }
+}
+
+refreshButton.addEventListener('click', () => void refresh());
+undoButton.addEventListener('click', () => void action({ type: 'undo' }));
+skipButton.addEventListener('click', () => void action({ type: 'skip' }));
+element('cancel-move').addEventListener('click', () => dialog.close());
+element<HTMLFormElement>('move-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (movedId !== null && moveRank.reportValidity()) {
+    dialog.close();
+    void action({ type: 'move', id: movedId, rank: Number(moveRank.value) });
+  }
+});
+
+async function open() {
+  try {
+    const next = await json('/api/state');
+    render(next, await prepareChoices(next));
+  }
+  catch { reportError('Could not open the saved queue. Try refreshing.'); }
+  await refresh();
+}
+const compareTab = element('compare-tab');
+const queueTab = element('queue-tab');
+function setActiveTab(queue: boolean) {
+  compareTab.classList.toggle('active', !queue);
+  queueTab.classList.toggle('active', queue);
+  compareTab.toggleAttribute('aria-current', !queue);
+  queueTab.toggleAttribute('aria-current', queue);
+  if (queue) queueTab.setAttribute('aria-current', 'location');
+  else compareTab.setAttribute('aria-current', 'location');
+}
+compareTab.addEventListener('click', () => setActiveTab(false));
+queueTab.addEventListener('click', () => setActiveTab(true));
+window.addEventListener('scroll', () => {
+  if (window.innerWidth < 760) setActiveTab(element('queue').getBoundingClientRect().top < 120);
+}, { passive: true });
+void open();

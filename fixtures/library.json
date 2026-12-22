@@ -1,0 +1,22 @@
+[
+  {"id":101,"libraryId":1,"title":"The Quiet Atlas","author":"Mara Voss","cover":true,"formats":["epub","pdf"]},
+  {"id":102,"libraryId":1,"title":"The Last Orchard","author":"Lina Moreau","cover":true,"formats":["epub"],"readStatus":"want_to_read"},
+  {"id":103,"libraryId":1,"title":"A City of Tides","author":"N. J. Calder","cover":true,"formats":["epub"]},
+  {"id":104,"libraryId":1,"title":"Letters from the Moon","author":"E. Park","cover":false,"formats":["epub"]},
+  {"id":105,"libraryId":1,"title":"The Amber Hour","author":"Rowan Lake","cover":true,"formats":["epub"]},
+  {"id":106,"libraryId":1,"title":"North of Memory","author":"S. W. Field","cover":true,"formats":["epub"]},
+  {"id":107,"libraryId":1,"title":"Silver Paths","author":"M. Sato","cover":true,"formats":["epub"],"readStatus":"reading","progress":20},
+  {"id":108,"libraryId":1,"title":"An Old Story","author":"J. Dale","cover":false,"formats":["epub"],"readStatus":"read","progress":100},
+  {"id":109,"libraryId":1,"title":"The Missing Volume","author":"J. Dale","cover":false,"formats":["epub"],"status":"missing"},
+  {"id":110,"libraryId":1,"title":"A Different Edition","author":"S. W. Field","cover":false,"formats":["epub","pdf"],"secondaryProgress":15},
+  {"id":111,"libraryId":1,"title":"Station at Dusk","author":"C. Watts","cover":false,"formats":["epub"],"readStatus":"on_hold"},
+  {"id":112,"libraryId":1,"title":"The Unsung Shore","author":"R. Fox","cover":false,"formats":["epub","m4b"],"audioProgress":18},
+  {"id":113,"libraryId":1,"title":"Far from Home","author":"K. North","cover":false,"formats":["epub"],"readStatus":"abandoned"},
+  {"id":201,"libraryId":2,"title":"The Wild Hours","author":"Ari Bell","cover":true,"formats":["m4b"]},
+  {"id":202,"libraryId":2,"title":"The House in Winter","author":"Jules Kline","cover":true,"formats":["epub"]},
+  {"id":203,"libraryId":2,"title":"A Thousand Small Suns","author":"I. L. Green","cover":false,"formats":["epub"]},
+  {"id":204,"libraryId":2,"title":"The Last Orchard","author":"Lina Moreau","cover":true,"formats":["m4b"]},
+  {"id":205,"libraryId":2,"title":"The Glass Garden","author":"A. May","cover":false,"formats":["m4b"],"audioProgress":30},
+  {"id":206,"libraryId":2,"title":"A Brief Life","author":"P. West","cover":false,"formats":["epub"],"readStatus":"skimmed"},
+  {"id":301,"libraryId":3,"title":"Outside the Selected Libraries","author":"T. Jay","cover":false,"formats":["epub"]}
+]

@@ -1,0 +1,31 @@
+# Local preview only. Uses a separate volume and fictional fixture data.
+name: cover-call-preview
+services:
+  cover-call:
+    image: cover-call-cover-call:latest
+    build: .
+    pull_policy: never
+    init: true
+    environment:
+      BOOKORBIT_URL: http://mock:8790
+      BOOKORBIT_API_KEY: fixture-key-cover-call-not-real
+      BOOKORBIT_LIBRARY_IDS: 1,2
+      BOOKORBIT_PAGE_SIZE: 3
+      APP_ALLOWED_HOSTS: localhost,127.0.0.1,[::1]
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - preview-data:/data
+    depends_on:
+      - mock
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  mock:
+    image: cover-call-cover-call:latest
+    pull_policy: never
+    volumes:
+      - ./fixtures:/fixture:ro
+    command: [node, --input-type=module, -e, "import {createMock} from '/fixture/server.ts'; createMock().listen(8790, '0.0.0.0')"]
+volumes:
+  preview-data:

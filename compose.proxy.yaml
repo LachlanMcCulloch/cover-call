@@ -1,0 +1,34 @@
+# For an existing private reverse-proxy container on a Docker network.
+# Route the intended private hostname to cover-call:8787 on that network.
+services:
+  cover-call:
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      BOOKORBIT_URL: ${BOOKORBIT_URL:?Set BOOKORBIT_URL}
+      BOOKORBIT_API_KEY: ${BOOKORBIT_API_KEY:?Set BOOKORBIT_API_KEY}
+      BOOKORBIT_LIBRARY_IDS: ${BOOKORBIT_LIBRARY_IDS:?Set BOOKORBIT_LIBRARY_IDS}
+      APP_ALLOWED_HOSTS: ${APP_ALLOWED_HOSTS:?Include 127.0.0.1 and the intended private hostname}
+      DATA_DIR: /data
+      LISTEN_HOST: 0.0.0.0
+      PORT: 8787
+    volumes:
+      - cover-call-data:/data
+    networks:
+      - default
+      - private-proxy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  cover-call-data:
+networks:
+  private-proxy:
+    external: true
+    name: ${COVER_CALL_PROXY_NETWORK:?Set the existing private reverse-proxy network name}

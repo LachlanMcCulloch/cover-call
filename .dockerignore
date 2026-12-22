@@ -1,0 +1,16 @@
+.git
+.env
+.env.*
+data
+backups
+node_modules
+.venv
+fixtures
+tests
+*.sqlite*
+
+public/app.js
+
+mockups
+
+releases

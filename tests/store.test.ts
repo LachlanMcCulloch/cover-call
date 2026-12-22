@@ -1,0 +1,95 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store, ConflictError } from '../src/store.ts';
+import type { Book } from '../src/bookorbit.ts';
+
+const book = (id: number): Book => ({ id, libraryId: 1, title: `Book ${id}`, author: 'Author', hasCover: false, coverVersion: '1' });
+const ids = (store: Store) => store.snapshot().queue.map(b => b.id);
+
+test('votes, skips, archive, manual anchors and undo survive sync and reopening', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cover-call-store-'));
+  const path = join(dir, 'queue.sqlite');
+  let store = new Store(path, 'http://example.invalid');
+  try {
+    store.sync([1, 2, 3, 4, 5, 6].map(book));
+    assert.deepEqual(ids(store), [1, 2, 3, 4, 5, 6]);
+    const initial = store.snapshot();
+    assert.deepEqual(initial.matchup, [1, 2]);
+    store.action(initial.revision, { type: 'vote', winner: 2 });
+    assert.deepEqual(ids(store), [2, 1, 3, 4, 5, 6]);
+    assert.throws(() => store.action(initial.revision, { type: 'skip' }), ConflictError);
+    const next = store.snapshot();
+    store.action(next.revision, { type: 'skip' });
+    assert.equal(store.snapshot().comparisons, 1);
+    assert.notDeepEqual(store.snapshot().matchup, next.matchup);
+    store.action(store.snapshot().revision, { type: 'undo' });
+    assert.deepEqual(store.snapshot().matchup, next.matchup);
+    store.action(store.snapshot().revision, { type: 'undo' });
+    assert.deepEqual(ids(store), [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(store.snapshot().matchup, initial.matchup);
+    store.action(store.snapshot().revision, { type: 'move', id: 5, rank: 2 });
+    assert.deepEqual(ids(store), [1, 5, 2, 3, 4, 6]);
+    assert.equal(store.snapshot().queue[1].pinned, true);
+    while (store.snapshot().matchup) {
+      const snap = store.snapshot();
+      store.action(snap.revision, { type: 'vote', winner: snap.matchup![1] });
+      assert.equal(store.snapshot().queue[1].id, 5);
+    }
+    const order = ids(store);
+    store.sync([1, 2, 3, 4, 5, 6, 7].map(book));
+    assert.deepEqual(ids(store), [...order, 7]);
+    const last = store.snapshot();
+    store.failedRefresh('Mock outage');
+    assert.deepEqual(ids(store), [...order, 7]);
+    assert.equal(store.snapshot().stale, true);
+    assert.equal(store.snapshot().lastSuccess, last.lastSuccess);
+    store.sync([1, 2, 3, 4, 6, 7].map(book));
+    assert.equal(store.snapshot().archived, 1);
+    assert(!ids(store).includes(5));
+    const before = store.snapshot();
+    store.close();
+    store = new Store(path, 'http://example.invalid');
+    assert.deepEqual(store.snapshot(), before);
+    store.sync([1, 2, 3, 4, 5, 6, 7].map(book));
+    assert.equal(store.snapshot().queue.find(b => b.id === 5)?.pinned, true);
+    assert.deepEqual(ids(store), [...order, 7]);
+    store.action(store.snapshot().revision, { type: 'release', id: 5 });
+    assert.equal(store.snapshot().queue.find(b => b.id === 5)?.pinned, false);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('skipping the only pair can be revisited and undone', () => {
+  const store = new Store(':memory:', 'mock');
+  try {
+    store.sync([book(1), book(2)]);
+    const start = store.snapshot();
+    store.action(start.revision, { type: 'skip' });
+    assert.equal(store.snapshot().matchup, null);
+    assert.equal(store.snapshot().canRetry, true);
+    assert.equal(store.snapshot().comparisons, 0);
+    store.action(store.snapshot().revision, { type: 'retry' });
+    assert.deepEqual(store.snapshot().matchup, start.matchup);
+    store.action(store.snapshot().revision, { type: 'undo' });
+    assert.equal(store.snapshot().canRetry, true);
+    store.action(store.snapshot().revision, { type: 'undo' });
+    assert.deepEqual(store.snapshot().matchup, start.matchup);
+  } finally { store.close(); }
+});
+
+test('undo of a comparison after sync retains added and archived records', () => {
+  const store = new Store(':memory:', 'mock');
+  try {
+    store.sync([book(1), book(2), book(3)]);
+    store.action(store.snapshot().revision, { type: 'vote', winner: 2 });
+    store.sync([book(2), book(3), book(4)]);
+    store.action(store.snapshot().revision, { type: 'undo' });
+    assert.deepEqual(ids(store), [2, 3, 4]);
+    assert.equal(store.snapshot().comparisons, 0);
+    assert.equal(store.snapshot().archived, 1);
+    store.sync([book(1), book(2), book(3), book(4)]);
+    assert.deepEqual(ids(store), [1, 2, 3, 4]);
+  } finally { store.close(); }
+});

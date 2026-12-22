@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+/data/
+/backups/
+/node_modules/
+/.venv/
+.DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+/public/app.js
+
+/releases/
+
+/mockups/

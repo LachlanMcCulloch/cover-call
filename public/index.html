@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#17191e">
+  <title>Cover Call · Reading queue</title>
+  <link rel="stylesheet" href="/style.css?v=stable-press">
+  <script type="module" src="/app.js?v=stable-press"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="wordmark" href="#compare" aria-label="Cover Call home"><span class="mark" aria-hidden="true"><i></i><i></i></span>Cover Call</a>
+      <div class="sync-row">
+        <p id="sync-status" role="status"><span class="status-dot"></span> Connecting…</p>
+        <button id="refresh" type="button" aria-label="Refresh library" title="Refresh library">↻</button>
+      </div>
+    </div>
+  </header>
+  <main class="workspace">
+    <section id="compare" class="compare-section" aria-labelledby="question">
+      <div id="sync-error" class="notice" role="status" hidden></div>
+      <div class="intro">
+        <div class="progress-row">
+          <p id="progress">Preparing your queue…</p>
+          <progress id="compare-progress" value="0" max="1" aria-label="Books compared"></progress>
+        </div>
+        <h1 id="question">Which would you<br>read <span>first?</span></h1>
+      </div>
+      <div class="matchup-stage" id="matchup-stage">
+        <div id="matchup" class="matchup" aria-label="Current matchup">
+          <div class="empty" aria-live="polite">Loading your reading queue…</div>
+        </div>
+      </div>
+      <p id="matchup-hint" class="matchup-hint" aria-live="polite">Tap either cover to choose.</p>
+      <div class="match-actions">
+        <button id="undo" type="button" disabled><span aria-hidden="true">↶</span> Undo</button>
+        <button id="skip" type="button" disabled>Skip matchup <span aria-hidden="true">→</span></button>
+      </div>
+      <p id="action-error" class="action-error" role="status" hidden></p>
+    </section>
+    <section id="queue" class="queue-section" aria-labelledby="queue-heading">
+      <div class="queue-heading">
+        <div>
+          <h2 id="queue-heading">Reading queue <span id="queue-count" class="count">0 books</span></h2>
+          <p id="queue-description" class="queue-description">All your unstarted books</p>
+        </div>
+        <a href="#queue" class="open-queue">View all <span aria-hidden="true">›</span></a>
+      </div>
+      <ol id="queue-list" class="queue-list" aria-label="Ranked books"></ol>
+      <p id="queue-empty" class="queue-empty">Your library will appear here after refresh.</p>
+      <p id="archive-count" class="archive-count" hidden></p>
+    </section>
+  </main>
+  <nav class="main-nav" aria-label="Main navigation">
+    <div class="nav-inner">
+      <a id="compare-tab" class="active" href="#compare" aria-current="location"><span class="compare-icon" aria-hidden="true"><i></i><i></i></span>Compare</a>
+      <a id="queue-tab" href="#queue"><span class="queue-icon" aria-hidden="true"><i></i><i></i><i></i></span>Queue <span id="nav-count">0</span></a>
+    </div>
+  </nav>
+  <dialog id="move-dialog" aria-labelledby="move-heading">
+    <form id="move-form">
+      <h2 id="move-heading">Move book</h2>
+      <p id="move-title"></p>
+      <label for="move-rank">Queue position</label>
+      <input id="move-rank" type="number" inputmode="numeric" min="1" required>
+      <p class="dialog-note">This book will be held at its new position until you release it.</p>
+      <div class="dialog-actions"><button id="cancel-move" type="button">Cancel</button><button class="primary" type="submit">Save position</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
