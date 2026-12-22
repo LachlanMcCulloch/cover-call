@@ -125,6 +125,10 @@ Alternatively, build and export a local Docker image tagged `cover-call:1.0.0` f
 
 To migrate a queue onto the Portainer Docker host, copy your SQLite backup securely to the host. Create the stack with the same BookOrbit URL and key owner, stop its app container, and use the restore command in the backup section with the stack's actual persistent volume. A shell on the host or the [Portainer Agent volume browser](https://docs.portainer.io/user/docker/volumes/browse) can transfer the backup. Keep the backup private and out of the Git repository. Verify the restored queue before retiring the Mac instance.
 
+### Troubleshoot BookOrbit connections
+
+Read recent server-side diagnostics with `docker logs --since 10m cover-call` (or the container's **Logs** view in Portainer). Refresh failures include the BookOrbit hostname, API endpoint, HTTP status, or network error codes such as `ENOTFOUND` and `ECONNREFUSED`. Logs never include the API key.
+
 ## Backup and restore
 
 Use the included maintenance command for a consistent online SQLite backup, including committed WAL data. Store the backup and a separate protected copy of `.env` somewhere private.
