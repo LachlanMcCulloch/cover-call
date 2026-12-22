@@ -2,8 +2,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BookOrbit, BookOrbitError, readBookOrbitConfig } from './bookorbit.ts';
-import { Store, ActionError, ConflictError, type Action } from './store.ts';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { BookOrbit, BookOrbitError, readBookOrbitConnection } from './bookorbit.ts';
+import { loadConfig, saveConfig, queueSource, type SavedConfig } from './config.ts';
+import { Store, ActionError, ConflictError, savedSource, type Action } from './store.ts';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 const assets = new Map([
@@ -69,14 +71,83 @@ function parseAction(value: Record<string, unknown>): Action {
 }
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
-  const config = readBookOrbitConfig(env);
-  const orbit = new BookOrbit(config);
   const dataDir = env.DATA_DIR ?? 'data';
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  const store = new Store(join(dataDir, 'cover-call.sqlite'), config.url);
+  const database = join(dataDir, 'cover-call.sqlite');
+  let config = loadConfig(dataDir, env);
+  let active = config ? { orbit: new BookOrbit(config), store: new Store(database, queueSource(config)) } : null;
+  const originalSource = active ? null : savedSource(database);
+  const settingsCode = randomBytes(16).toString('hex');
+  let setupCode = active ? null : randomBytes(16).toString('hex');
+  let setupBusy = false;
+  let draft: { ticket: string; config: SavedConfig; editing: boolean } | null = null;
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+  function clearDraft() {
+    draft = null;
+    clearTimeout(draftTimer);
+  }
+  function validSecret(submitted: unknown, expected: string | null) {
+    return typeof submitted === 'string' && expected !== null && submitted.length === expected.length
+      && Buffer.byteLength(submitted) === expected.length && timingSafeEqual(Buffer.from(submitted), Buffer.from(expected));
+  }
+
+  async function setup(path: string, value: Record<string, unknown>, res: ServerResponse) {
+    const editing = path.startsWith('/api/settings/');
+    if (editing !== !!active) return sendJSON(res, 409, { error: editing ? 'Complete setup first.' : 'Cover Call is already configured.' });
+    if (setupBusy) return sendJSON(res, 409, { error: 'Connection settings are being tested or saved. Please wait.' });
+    setupBusy = true;
+    try {
+      if (path.endsWith('/discover')) {
+        if (!validSecret(value.code, editing ? settingsCode : setupCode)) return sendJSON(res, 403, { error: `Invalid ${editing ? 'settings' : 'setup'} code. Check the Cover Call logs.` });
+        clearDraft();
+        if (typeof value.url !== 'string' || typeof value.key !== 'string') throw new ActionError('Enter the BookOrbit server URL and API key.');
+        let connection;
+        try {
+          const url = value.url.trim();
+          const reuseKey = editing && config && !value.key && url.replace(/\/+$/, '') === config.url;
+          connection = readBookOrbitConnection({ BOOKORBIT_URL: url, BOOKORBIT_API_KEY: reuseKey ? config!.key : value.key, BOOKORBIT_PAGE_SIZE: env.BOOKORBIT_PAGE_SIZE ?? (config ? String(config.pageSize) : undefined) });
+        } catch { throw new ActionError('Enter a valid HTTP(S) base URL and dedicated API key.'); }
+        const source = config ? queueSource(config) : originalSource;
+        const previousURL = config?.url ?? originalSource;
+        if (previousURL && (connection.url !== previousURL || (config && connection.key !== config.key)) && value.sameAccount !== true) {
+          throw new ActionError('Confirm that this is the same BookOrbit instance and account to retain your queue.');
+        }
+        const candidate: SavedConfig = { ...connection, libraryIds: [], ...(source && source !== connection.url ? { queueSource: source } : {}), ...(editing ? { managed: true } : {}) };
+        const libraries = await new BookOrbit(candidate).libraries();
+        if (!libraries.length) throw new ActionError('This key cannot access any libraries. Check its library permissions.');
+        const ticket = randomBytes(32).toString('hex');
+        draft = { ticket, config: { ...candidate, libraryIds: libraries.map(library => library.id) }, editing };
+        draftTimer = setTimeout(clearDraft, 10 * 60 * 1000);
+        draftTimer.unref();
+        return sendJSON(res, 200, { ticket, libraries });
+      }
+      if (!draft || draft.editing !== editing || !validSecret(value.ticket, draft.ticket)) return sendJSON(res, 403, { error: 'Setup session expired or invalid. Connect to BookOrbit again.' });
+      const ids = value.libraryIds;
+      if (!Array.isArray(ids) || !ids.length || !ids.every(id => draft!.config.libraryIds.includes(id))) throw new ActionError('Select at least one available library.');
+      const candidate = { ...draft.config, libraryIds: [...new Set<number>(ids)].sort((a, b) => a - b) };
+      const orbit = new BookOrbit(candidate);
+      const available = await orbit.libraries();
+      if (!candidate.libraryIds.every(id => available.some(library => library.id === id))) {
+        throw new ActionError('Library access changed. Connect to BookOrbit again.');
+      }
+      const books = await orbit.books();
+      if (refreshing) await refreshing;
+      const store = active?.store ?? new Store(database, queueSource(candidate));
+      try { saveConfig(dataDir, candidate, editing); }
+      catch (error) { if (!editing) store.close(); throw error; }
+      config = candidate;
+      active = { orbit, store };
+      if (setupCode) console.log(`Cover Call settings code: ${settingsCode}`);
+      setupCode = null;
+      clearDraft();
+      store.sync(books);
+      return sendJSON(res, 200, store.snapshot());
+    } finally { setupBusy = false; }
+  }
+
   const hosts = new Set((env.APP_ALLOWED_HOSTS ?? 'localhost,127.0.0.1,[::1]').split(',').map(h => h.trim().toLowerCase()));
   let refreshing: Promise<void> | null = null;
-  function refresh(): Promise<void> {
+  function refresh({ orbit, store }: NonNullable<typeof active>): Promise<void> {
     if (!refreshing) {
       refreshing = (async () => {
         try { store.sync(await orbit.books()); }
@@ -106,12 +177,17 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       const path = new URL(req.url, 'http://local').pathname;
       if (req.method === 'GET') {
         if (path === '/health') return sendJSON(res, 200, { ok: true });
-        if (path === '/api/state') return sendJSON(res, 200, store.snapshot());
+        if (path === '/api/setup/status') return sendJSON(res, 200, { configured: !!active, existingQueue: !active && !!originalSource });
+        if (path === '/api/settings/current' && config) return sendJSON(res, 200, { url: config.url, libraryIds: config.libraryIds });
+        if (path === '/api/state') {
+          if (!active) return sendJSON(res, 409, { error: 'Complete Cover Call setup first.' });
+          return sendJSON(res, 200, active.store.snapshot());
+        }
         const cover = /^\/api\/cover\/([1-9]\d*)$/.exec(path);
         if (cover) {
           const id = Number(cover[1]);
-          if (!Number.isSafeInteger(id) || !store.cover(id)) return sendJSON(res, 404, { error: 'Cover unavailable.' });
-          const image = await orbit.cover(id);
+          if (!active || !Number.isSafeInteger(id) || !active.store.cover(id)) return sendJSON(res, 404, { error: 'Cover unavailable.' });
+          const image = await active.orbit.cover(id);
           if (!image) return sendJSON(res, 404, { error: 'Cover unavailable.' });
           res.writeHead(200, { 'Content-Type': image.type, 'Cache-Control': 'private, max-age=3600', 'Content-Length': image.data.length });
           res.end(image.data);
@@ -126,20 +202,27 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           return;
         }
       }
+      if (req.method === 'POST' && (['/api/setup/discover', '/api/setup/finish', '/api/settings/discover', '/api/settings/finish'].includes(path))) {
+        if (!sameOrigin(req)) return sendJSON(res, 403, { error: 'Cross-origin requests are forbidden.' });
+        return await setup(path, await body(req), res);
+      }
       if (req.method === 'POST' && (path === '/api/refresh' || path === '/api/action')) {
         if (!sameOrigin(req)) return sendJSON(res, 403, { error: 'Cross-origin requests are forbidden.' });
+        if (!active) return sendJSON(res, 409, { error: 'Complete Cover Call setup first.' });
         const value = await body(req);
         if (path === '/api/refresh') {
-          await refresh();
-          return sendJSON(res, 200, store.snapshot());
+          if (setupBusy) return sendJSON(res, 409, { error: 'Connection settings are being tested or saved. Please wait.' });
+          await refresh(active);
+          return sendJSON(res, 200, active.store.snapshot());
         }
         if (typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision)) throw new ActionError('Missing queue revision.');
-        return sendJSON(res, 200, store.action(value.revision, parseAction(value)));
+        return sendJSON(res, 200, active.store.action(value.revision, parseAction(value)));
       }
       return sendJSON(res, 404, { error: 'Not found.' });
     } catch (error) {
-      if (error instanceof ConflictError) return sendJSON(res, 409, { error: error.message, state: store.snapshot() });
+      if (error instanceof ConflictError && active) return sendJSON(res, 409, { error: error.message, state: active.store.snapshot() });
       if (error instanceof ActionError) return sendJSON(res, 400, { error: error.message });
+      if (error instanceof BookOrbitError) return sendJSON(res, 502, { error: error.message });
       // Upstream errors and request headers are intentionally never logged or returned verbatim.
       console.error('Request failed.');
       if (!res.headersSent) sendJSON(res, 500, { error: 'An internal error occurred.' });
@@ -148,7 +231,11 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
-  server.once('close', () => store.close());
+  server.once('listening', () => {
+    if (setupCode) console.log(`Cover Call setup code: ${setupCode}`);
+    else console.log(`Cover Call settings code: ${settingsCode}`);
+  });
+  server.once('close', () => { clearDraft(); active?.store.close(); });
   return server;
 }
 

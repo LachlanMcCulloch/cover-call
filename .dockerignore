@@ -8,6 +8,8 @@ node_modules
 fixtures
 tests
 *.sqlite*
+**/bookorbit.json
+**/.bookorbit-*.tmp
 
 public/app.js
 

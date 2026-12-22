@@ -3,7 +3,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync,
 import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readBookOrbitConfig } from './bookorbit.ts';
+import { loadConfig, queueSource } from './config.ts';
 
 // Backup is an online SQLite snapshot. Restore requires the app to be stopped.
 const directory = process.env.DATA_DIR ?? 'data';
@@ -25,7 +25,8 @@ try {
       const valid = db.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok';
       const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('books','settings','events')").all();
       const source = db.prepare('SELECT source FROM settings WHERE singleton=1').get()?.source;
-      if (!valid || tables.length !== 3 || source !== readBookOrbitConfig(process.env).url) throw new Error('Backup is invalid or belongs to a different BookOrbit URL.');
+      const config = loadConfig(directory, process.env);
+      if (!valid || tables.length !== 3 || !config || source !== queueSource(config)) throw new Error('Backup is invalid or belongs to a different BookOrbit URL.');
     } finally { db.close(); }
     // A stopped app has checkpointed its database; old sidecars must never accompany the restored file.
     rmSync(`${path}-wal`, { force: true });

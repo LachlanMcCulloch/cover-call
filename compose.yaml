@@ -4,9 +4,9 @@ services:
     init: true
     restart: unless-stopped
     environment:
-      BOOKORBIT_URL: ${BOOKORBIT_URL:?Set BOOKORBIT_URL in .env}
-      BOOKORBIT_API_KEY: ${BOOKORBIT_API_KEY:?Set BOOKORBIT_API_KEY in .env}
-      BOOKORBIT_LIBRARY_IDS: ${BOOKORBIT_LIBRARY_IDS:?Set BOOKORBIT_LIBRARY_IDS in .env}
+      BOOKORBIT_URL: ${BOOKORBIT_URL:-}
+      BOOKORBIT_API_KEY: ${BOOKORBIT_API_KEY:-}
+      BOOKORBIT_LIBRARY_IDS: ${BOOKORBIT_LIBRARY_IDS:-}
       APP_ALLOWED_HOSTS: ${APP_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1]}
       DATA_DIR: /data
       LISTEN_HOST: 0.0.0.0
