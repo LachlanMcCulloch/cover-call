@@ -153,11 +153,11 @@ dialog input { width: 100%; font-size: 18px; padding: 11px; border: 1px solid #3
 .dialog-actions .primary:hover:not(:disabled) { background: #c3bfff; border-color: #c3bfff; }
 .matchup.dealing .book-choice { animation: deal .50s cubic-bezier(.16,1,.3,1) both; }
 .matchup-stage:has(.outgoing-deck) { overflow: hidden; }
-.matchup-stage:has(.outgoing-deck) #matchup.dealing { animation: deck-enter .56s cubic-bezier(.65,0,.35,1) both; }
+.matchup-stage:has(.outgoing-deck) #matchup.dealing { animation: deck-enter .30s cubic-bezier(.65,0,.35,1) both; }
 .matchup-stage:has(.outgoing-deck) #matchup.dealing .book-choice { animation: none; }
-.outgoing-deck { position: absolute; inset: 0 0 auto; z-index: 4; pointer-events: none; animation: deck-push .56s cubic-bezier(.65,0,.35,1) both; }
+.outgoing-deck { position: absolute; inset: 0 0 auto; z-index: 4; pointer-events: none; animation: deck-push .30s cubic-bezier(.65,0,.35,1) both; }
 .matchup.dealing .book-choice:last-child { animation-delay: 45ms; }
-.matchup.voting .book-choice.chosen { animation: choose-lift .36s cubic-bezier(.2,.85,.25,1) both; z-index: 3; }
+.matchup.voting .book-choice.chosen { animation: choose-lift .18s cubic-bezier(.2,.85,.25,1) both; z-index: 3; }
 .matchup.outgoing-deck.voting .book-choice.chosen { animation: none; transform: translateY(-4px) scale(1.025); }
 .matchup.voting .book-choice.chosen .cover { box-shadow: 0 12px 30px #05070b99, 0 0 0 2px var(--selected), 0 0 20px #bcf7c62d; }
 .matchup.voting .book-choice.chosen .cover::after { content: '✓'; display: grid; place-items: center; position: absolute; right: 9px; bottom: 9px; height: 30px; width: 30px; color: #1a3022; background: var(--selected); border-radius: 50%; font-size: 18px; font-weight: 700; }

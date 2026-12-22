@@ -310,7 +310,7 @@ function showActionFeedback(payload: ActionPayload): Promise<void> {
     hint.textContent = 'Selected';
     matchup.classList.add('voting');
     matchup.querySelector<HTMLElement>(`.book-choice[data-book-id="${payload.winner}"]`)?.classList.add('chosen');
-    duration = 410;
+    duration = 200;
   } else if (payload.type === 'skip') {
     hint.textContent = 'Skipping matchup…';
     duration = 0;
