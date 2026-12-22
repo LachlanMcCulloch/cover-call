@@ -203,13 +203,13 @@ try {
   await fill('#setup-key', MOCK_KEY);
   await browser.click('#setup-discover');
   await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup-libraries").hidden'), 'library selection');
-  assert.deepEqual(await browser.evaluate<string[]>('[...document.querySelectorAll(".setup-option span")].map(node=>node.textContent)'), ['Fiction', 'Non-fiction']);
+  assert.deepEqual(await browser.evaluate<string[]>('[...document.querySelectorAll("#setup-list .setup-option span")].map(node=>node.textContent)'), ['Fiction', 'Non-fiction']);
   assert(await browser.evaluate<boolean>('document.querySelector("#setup-key").value === "" && localStorage.length === 0 && sessionStorage.length === 0 && document.cookie === ""'));
-  await browser.click('.setup-option:nth-child(1)');
-  await browser.click('.setup-option:nth-child(2)');
+  await browser.click('#setup-list .setup-option:nth-child(1)');
+  await browser.click('#setup-list .setup-option:nth-child(2)');
   assert(await browser.evaluate<boolean>('document.querySelector("#setup-finish").disabled'));
-  await browser.click('.setup-option:nth-child(1)');
-  await browser.click('.setup-option:nth-child(2)');
+  await browser.click('#setup-list .setup-option:nth-child(1)');
+  await browser.click('#setup-list .setup-option:nth-child(2)');
   await browser.click('#setup-finish');
   const initial = [101, 102, 103, 104, 105, 106, 201, 202, 203, 204];
   await browser.waitQueue(initial);
@@ -366,6 +366,21 @@ try {
   assert.equal((await state()).comparisons, persisted.comparisons);
   assert.equal((await state()).queue[0].pinned, true);
   console.log('PASS actual app process restart preserves queue, votes, manual pin, archive and current matchup');
+
+  await browser.idle();
+  await browser.click('#settings-tab');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup").hidden'), 'settings screen');
+  const settingsCode = await until(() => logs.join('').match(/Cover Call settings code: ([a-f0-9]{32})/g)?.at(-1)?.split(': ')[1], 'settings code');
+  assert.equal(await browser.evaluate<string>('document.querySelector("#setup-url").value'), mockURL);
+  await fill('#setup-code', settingsCode);
+  await browser.click('#setup-discover');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#setup-status").textContent.includes("Connection successful")'), 'successful connection feedback');
+  assert.equal(await browser.evaluate<number>('document.querySelectorAll("#setup-list input:checked").length'), 2);
+  await browser.click('#setup-finish');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#setup").hidden'), 'settings saved');
+  await browser.waitQueue(withNew.filter(id => id !== 102));
+  assert.equal((await state()).comparisons, persisted.comparisons);
+  console.log('PASS Settings tests and saves the connection while preserving the existing queue');
 
   for (const event of browser.events) {
     if (event.method === 'Network.requestWillBeSent') {

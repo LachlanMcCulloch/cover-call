@@ -115,12 +115,16 @@ export class BookOrbit {
         signal: AbortSignal.timeout(15000),
       });
     } catch (error) {
+      const causes = errorCauses(error);
       console.error(JSON.stringify({
         event: 'bookorbit_request_failed',
         host: new URL(this.config.url).host,
         endpoint: `/api/v1/${path}`,
-        causes: errorCauses(error),
+        causes,
       }));
+      if (causes.some(cause => cause.code === 'ECONNREFUSED')) throw new BookOrbitError('BookOrbit refused the connection (ECONNREFUSED). Check the server URL, port and network.');
+      if (causes.some(cause => cause.code === 'ENOTFOUND' || cause.code === 'EAI_AGAIN')) throw new BookOrbitError('Could not resolve the BookOrbit hostname. Check the server URL and DNS.');
+      if (causes.some(cause => cause.name === 'TimeoutError' || cause.code === 'ETIMEDOUT' || cause.code === 'UND_ERR_CONNECT_TIMEOUT')) throw new BookOrbitError('The BookOrbit connection timed out. Check the server URL and network.');
       throw new BookOrbitError('Could not reach BookOrbit. Check the server URL and connection.');
     }
     if (!response.ok) {
@@ -131,7 +135,9 @@ export class BookOrbit {
         status: response.status,
       }));
       await response.body?.cancel().catch(() => {});
-      throw new BookOrbitError(`BookOrbit returned HTTP ${response.status}. Check the key and library access.`);
+      if (response.status === 401) throw new BookOrbitError('BookOrbit authentication failed (HTTP 401). Check your API key.');
+      if (response.status === 403) throw new BookOrbitError('BookOrbit denied access (HTTP 403). Check your API key permissions.');
+      throw new BookOrbitError(`BookOrbit returned HTTP ${response.status}. Check the server URL and library access.`);
     }
     return response;
   }

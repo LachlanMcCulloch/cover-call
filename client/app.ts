@@ -376,6 +376,22 @@ const finishButton = element<HTMLButtonElement>('setup-finish');
 const backButton = element<HTMLButtonElement>('setup-back');
 const libraryList = element('setup-list');
 let setupTicket: string | null = null;
+let editingSettings = false;
+let currentSettings: { url: string; libraryIds: number[] } | null = null;
+const settingsCancel = element<HTMLButtonElement>('settings-cancel');
+const sameAccount = element<HTMLInputElement>('setup-same-account');
+
+function resetConnectionForm() {
+  connectForm.reset();
+  setupKey.required = !editingSettings;
+  setupURL.value = currentSettings?.url ?? '';
+  element('setup-code-label').textContent = editingSettings ? 'Cover Call settings code' : 'Cover Call setup code';
+  element('setup-code-help').textContent = editingSettings ? 'Find the settings code in the Cover Call container logs.' : 'Find the setup code in Cover Call startup logs.';
+  element('setup-key-help').textContent = editingSettings ? 'Leave blank to keep your key when the URL stays the same. Enter a read-only key for a new URL or to rotate credentials.' : 'In BookOrbit, open Settings → You → API keys. Create a dedicated read-only key with access to your chosen libraries.';
+  settingsCancel.hidden = !editingSettings;
+  finishButton.textContent = editingSettings ? 'Save settings' : 'Save and import books';
+  setupStep(false);
+}
 
 function showSetup(show: boolean) {
   setupView.hidden = !show;
@@ -395,9 +411,9 @@ function setupStep(libraries: boolean) {
   librariesForm.hidden = !libraries;
   element('setup-step').textContent = libraries ? 'Step 2 of 2' : 'Step 1 of 2';
   const heading = element('setup-heading');
-  heading.textContent = libraries ? 'Choose your ' : 'Connect to ';
-  heading.append(make('span', '', libraries ? 'libraries' : 'BookOrbit'));
-  element('setup-intro').textContent = libraries ? 'Select the libraries you want in your reading queue.' : 'Connect Cover Call to your library to start ranking your unstarted books.';
+  heading.textContent = libraries ? 'Choose your ' : editingSettings ? 'Connection ' : 'Connect to ';
+  heading.append(make('span', '', libraries ? 'libraries' : editingSettings ? 'settings' : 'BookOrbit'));
+  element('setup-intro').textContent = libraries ? 'Select the libraries you want in your reading queue.' : editingSettings ? 'Test your BookOrbit connection before saving changes.' : 'Connect Cover Call to your library to start ranking your unstarted books.';
   if (!libraries) {
     setupTicket = null;
     libraryList.replaceChildren();
@@ -410,22 +426,23 @@ connectForm.addEventListener('submit', async event => {
   if (discoverButton.disabled) return;
   discoverButton.disabled = true;
   setupMessage('', 'Connecting to BookOrbit…');
-  const payload = { code: setupCode.value.trim(), url: setupURL.value.trim(), key: setupKey.value };
+  const payload = { code: setupCode.value.trim(), url: setupURL.value.trim(), key: setupKey.value, sameAccount: sameAccount.checked };
   setupKey.value = '';
   try {
-    const result = await json<{ ticket: string; libraries: { id: number; name: string }[] }>('/api/setup/discover', payload);
+    const result = await json<{ ticket: string; libraries: { id: number; name: string }[] }>(editingSettings ? '/api/settings/discover' : '/api/setup/discover', payload);
     setupTicket = result.ticket;
     for (const library of result.libraries) {
       const label = make('label', 'setup-option');
       const checkbox = make('input');
       checkbox.type = 'checkbox';
       checkbox.value = String(library.id);
-      checkbox.checked = true;
+      checkbox.checked = !editingSettings || !!currentSettings?.libraryIds.includes(library.id);
       label.append(checkbox, make('span', '', library.name));
       libraryList.append(label);
     }
-    finishButton.disabled = false;
+    finishButton.disabled = !libraryList.querySelector('input:checked');
     setupStep(true);
+    setupMessage('', `Connection successful. Found ${result.libraries.length} ${result.libraries.length === 1 ? 'library' : 'libraries'}.`);
     libraryList.querySelector('input')?.focus();
   } catch (error) {
     setupMessage(error instanceof Error ? error.message : 'Could not connect. Try again.');
@@ -448,9 +465,11 @@ librariesForm.addEventListener('submit', async event => {
   checkboxes.forEach(input => { input.disabled = true; });
   setupMessage('', 'Validating library access and importing your books…');
   try {
-    const next = await json('/api/setup/finish', { ticket: setupTicket, libraryIds });
+    const next = await json(editingSettings ? '/api/settings/finish' : '/api/setup/finish', { ticket: setupTicket, libraryIds });
     setupTicket = null;
-    connectForm.reset();
+    editingSettings = false;
+    currentSettings = null;
+    resetConnectionForm();
     libraryList.replaceChildren();
     showSetup(false);
     render(next, await prepareChoices(next));
@@ -463,11 +482,32 @@ librariesForm.addEventListener('submit', async event => {
   }
 });
 
+element('settings-tab').addEventListener('click', async () => {
+  if (!state || busy || refreshing) return;
+  try {
+    currentSettings = await json('/api/settings/current');
+    editingSettings = true;
+    element('setup-confirm').hidden = false;
+    element('setup-migration').hidden = true;
+    resetConnectionForm();
+    showSetup(true);
+    setupCode.focus();
+  } catch (error) { reportError(error instanceof Error ? error.message : 'Could not open settings.'); }
+});
+settingsCancel.addEventListener('click', () => {
+  if (discoverButton.disabled || backButton.disabled) return;
+  editingSettings = false;
+  currentSettings = null;
+  resetConnectionForm();
+  showSetup(false);
+});
+
 async function open() {
   try {
     const status = await json<{ configured: boolean; existingQueue: boolean }>('/api/setup/status');
     if (!status.configured) {
       element('setup-migration').hidden = !status.existingQueue;
+      element('setup-confirm').hidden = !status.existingQueue;
       showSetup(true);
       return;
     }
