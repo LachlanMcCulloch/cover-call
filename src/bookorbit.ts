@@ -17,6 +17,19 @@ export interface BookOrbitConfig {
 
 export class BookOrbitError extends Error {}
 
+function errorCauses(error: unknown): Array<{ name: string; code?: string }> {
+  const causes: Array<{ name: string; code?: string }> = [];
+  let current = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+    const item = current as { name?: unknown; code?: unknown; cause?: unknown };
+    const name = typeof item.name === 'string' ? item.name : 'Error';
+    const code = typeof item.code === 'string' && /^[A-Z0-9_]+$/.test(item.code) ? item.code : undefined;
+    causes.push({ name, ...(code ? { code } : {}) });
+    current = item.cause;
+  }
+  return causes;
+}
+
 const AUDIO = new Set(['m4b', 'm4a', 'mp3', 'opus', 'flac', 'ogg']);
 const STATUSES = new Set(['unread', 'want_to_read', 'reading', 'on_hold', 'rereading', 'read', 'skimmed', 'abandoned']);
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']);
@@ -91,10 +104,22 @@ export class BookOrbit {
         redirect: 'error',
         signal: AbortSignal.timeout(15000),
       });
-    } catch {
+    } catch (error) {
+      console.error(JSON.stringify({
+        event: 'bookorbit_request_failed',
+        host: new URL(this.config.url).host,
+        endpoint: `/api/v1/${path}`,
+        causes: errorCauses(error),
+      }));
       throw new BookOrbitError('Could not reach BookOrbit. Check the server URL and connection.');
     }
     if (!response.ok) {
+      console.error(JSON.stringify({
+        event: 'bookorbit_request_failed',
+        host: new URL(this.config.url).host,
+        endpoint: `/api/v1/${path}`,
+        status: response.status,
+      }));
       await response.body?.cancel().catch(() => {});
       throw new BookOrbitError(`BookOrbit returned HTTP ${response.status}. Check the key and library access.`);
     }
@@ -110,6 +135,14 @@ export class BookOrbit {
       return JSON.parse(data.toString('utf8'));
     } catch (error) {
       if (error instanceof BookOrbitError) throw error;
+      console.error(JSON.stringify({
+        event: 'bookorbit_response_read_failed',
+        host: new URL(this.config.url).host,
+        endpoint: `/api/v1/${path}`,
+        status: response.status,
+        contentType: response.headers.get('content-type')?.split(';', 1)[0] ?? 'missing',
+        causes: errorCauses(error),
+      }));
       throw new BookOrbitError('Could not read a complete BookOrbit response.');
     }
   }
