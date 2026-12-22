@@ -141,6 +141,12 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       refreshing = (async () => {
         try { store.sync(await orbit.books()); }
         catch (error) {
+          const reason = error instanceof BookOrbitError ? error.message : 'Unexpected refresh error.';
+          console.error(JSON.stringify({
+            event: 'bookorbit_refresh_failed',
+            host: new URL(orbit.config.url).host,
+            reason,
+          }));
           store.failedRefresh(error instanceof BookOrbitError ? error.message : 'Could not complete the refresh.');
         }
       })().finally(() => { refreshing = null; });
