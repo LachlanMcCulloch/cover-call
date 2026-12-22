@@ -152,8 +152,8 @@ let chrome: ChildProcess | undefined;
 let browser: Browser | undefined;
 async function launchApp() {
   app = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/server.ts'], {
-    cwd: root, env: { ...process.env, BOOKORBIT_URL: mockURL, BOOKORBIT_API_KEY: MOCK_KEY,
-      BOOKORBIT_LIBRARY_IDS: '1,2', BOOKORBIT_PAGE_SIZE: '3', DATA_DIR: join(tmp, 'data'),
+    cwd: root, env: { ...process.env, BOOKORBIT_URL: '', BOOKORBIT_API_KEY: '',
+      BOOKORBIT_LIBRARY_IDS: '', BOOKORBIT_PAGE_SIZE: '3', DATA_DIR: join(tmp, 'data'),
       PORT: String(appPort), LISTEN_HOST: '127.0.0.1', APP_ALLOWED_HOSTS: '127.0.0.1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -186,8 +186,35 @@ try {
   await browser.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await browser.send('Page.navigate', { url: appURL });
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup").hidden'), 'first-launch setup');
+  assert(await browser.evaluate<boolean>('document.documentElement.scrollWidth === 390 && innerWidth === 390 && document.querySelector(".workspace").hidden && document.querySelector("#setup-key").type === "password"'));
+  const code = await until(() => logs.join('').match(/Cover Call setup code: ([a-f0-9]{32})/)?.[1], 'setup code');
+  async function fill(selector: string, value: string) {
+    await browser!.click(selector);
+    await browser!.send('Runtime.evaluate', { expression: `document.querySelector(${JSON.stringify(selector)}).select()` });
+    await browser!.send('Input.insertText', { text: value });
+  }
+  await fill('#setup-code', code);
+  await fill('#setup-url', mockURL);
+  await fill('#setup-key', 'invalid-fixture-key');
+  await browser.click('#setup-discover');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#setup-error").textContent.includes("401")'), 'invalid key error');
+  assert(await browser.evaluate<boolean>('document.querySelector("#setup-key").value === ""'));
+  await fill('#setup-key', MOCK_KEY);
+  await browser.click('#setup-discover');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup-libraries").hidden'), 'library selection');
+  assert.deepEqual(await browser.evaluate<string[]>('[...document.querySelectorAll(".setup-option span")].map(node=>node.textContent)'), ['Fiction', 'Non-fiction']);
+  assert(await browser.evaluate<boolean>('document.querySelector("#setup-key").value === "" && localStorage.length === 0 && sessionStorage.length === 0 && document.cookie === ""'));
+  await browser.click('.setup-option:nth-child(1)');
+  await browser.click('.setup-option:nth-child(2)');
+  assert(await browser.evaluate<boolean>('document.querySelector("#setup-finish").disabled'));
+  await browser.click('.setup-option:nth-child(1)');
+  await browser.click('.setup-option:nth-child(2)');
+  await browser.click('#setup-finish');
   const initial = [101, 102, 103, 104, 105, 106, 201, 202, 203, 204];
   await browser.waitQueue(initial);
+  assert(await browser.evaluate<boolean>('document.querySelector("#setup").hidden && document.querySelector("#setup-key").value === "" && localStorage.length === 0 && sessionStorage.length === 0'));
+  console.log('PASS phone setup wizard, invalid key, library selection and successful first import');
   assert.deepEqual(await browser.pair(), [101, 102]);
   assert(await browser.evaluate<boolean>('document.documentElement.scrollWidth === 390 && innerWidth === 390'));
   assert(await until(() => browser!.evaluate<boolean>('[...document.querySelectorAll(".book-choice img")].length === 2 && [...document.querySelectorAll(".book-choice img")].every(img => img.complete && img.naturalWidth > 0)'), 'both covers loaded'));
@@ -343,7 +370,9 @@ try {
   for (const event of browser.events) {
     if (event.method === 'Network.requestWillBeSent') {
       assert(event.params.request.url.startsWith(appURL), `Unexpected browser destination ${event.params.request.url}`);
-      assert(!JSON.stringify(event.params.request).includes(MOCK_KEY));
+      if (event.params.request.url === `${appURL}/api/setup/discover`) {
+        assert(!JSON.stringify(event.params.request.headers).includes(MOCK_KEY));
+      } else assert(!JSON.stringify(event.params.request).includes(MOCK_KEY));
     }
     if (event.method === 'Network.requestWillBeSentExtraInfo') assert(!JSON.stringify(event.params.headers).includes(MOCK_KEY));
   }

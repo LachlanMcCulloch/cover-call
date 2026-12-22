@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { existsSync } from 'node:fs';
 import type { Book } from './bookorbit.ts';
 
 type Pair = [number, number];
@@ -8,6 +9,16 @@ type Event = { id: number; kind: string; left_id: number | null; right_id: numbe
 export type Action = { type: 'vote'; winner: number } | { type: 'skip' } | { type: 'undo' } | { type: 'move'; id: number; rank: number } | { type: 'release'; id: number } | { type: 'retry' };
 export class ActionError extends Error {}
 export class ConflictError extends Error {}
+
+export function savedSource(path: string): string | null {
+  if (!existsSync(path)) return null;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const source = db.prepare('SELECT source FROM settings WHERE singleton=1').get()?.source;
+    if (typeof source !== 'string') throw new Error('Invalid queue database.');
+    return source;
+  } finally { db.close(); }
+}
 
 const pairKey = (a: number, b: number) => a < b ? `${a}:${b}` : `${b}:${a}`;
 

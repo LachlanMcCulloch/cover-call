@@ -292,14 +292,14 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
   controls();
 }
 
-async function json(path: string, payload?: object) {
+async function json<T = State>(path: string, payload?: object) {
   const response = await fetch(path, payload ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {});
   const result = await response.json();
   if (!response.ok) {
     if (response.status === 409 && result.state) render(result.state);
     throw new Error(result.error ?? 'Something went wrong.');
   }
-  return result as State;
+  return result as T;
 }
 
 function showActionFeedback(payload: ActionPayload): Promise<void> {
@@ -365,8 +365,112 @@ element<HTMLFormElement>('move-form').addEventListener('submit', event => {
   }
 });
 
+const setupView = element('setup');
+const connectForm = element<HTMLFormElement>('setup-connect');
+const librariesForm = element<HTMLFormElement>('setup-libraries');
+const setupCode = element<HTMLInputElement>('setup-code');
+const setupURL = element<HTMLInputElement>('setup-url');
+const setupKey = element<HTMLInputElement>('setup-key');
+const discoverButton = element<HTMLButtonElement>('setup-discover');
+const finishButton = element<HTMLButtonElement>('setup-finish');
+const backButton = element<HTMLButtonElement>('setup-back');
+const libraryList = element('setup-list');
+let setupTicket: string | null = null;
+
+function showSetup(show: boolean) {
+  setupView.hidden = !show;
+  document.querySelector<HTMLElement>('.workspace')!.hidden = show;
+  document.querySelector<HTMLElement>('.main-nav')!.hidden = show;
+  document.querySelector<HTMLElement>('.sync-row')!.hidden = show;
+}
+
+function setupMessage(error = '', status = '') {
+  element('setup-error').textContent = error;
+  element('setup-error').hidden = !error;
+  element('setup-status').textContent = status;
+}
+
+function setupStep(libraries: boolean) {
+  connectForm.hidden = libraries;
+  librariesForm.hidden = !libraries;
+  element('setup-step').textContent = libraries ? 'Step 2 of 2' : 'Step 1 of 2';
+  const heading = element('setup-heading');
+  heading.textContent = libraries ? 'Choose your ' : 'Connect to ';
+  heading.append(make('span', '', libraries ? 'libraries' : 'BookOrbit'));
+  element('setup-intro').textContent = libraries ? 'Select the libraries you want in your reading queue.' : 'Connect Cover Call to your library to start ranking your unstarted books.';
+  if (!libraries) {
+    setupTicket = null;
+    libraryList.replaceChildren();
+  }
+  setupMessage();
+}
+
+connectForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (discoverButton.disabled) return;
+  discoverButton.disabled = true;
+  setupMessage('', 'Connecting to BookOrbit…');
+  const payload = { code: setupCode.value.trim(), url: setupURL.value.trim(), key: setupKey.value };
+  setupKey.value = '';
+  try {
+    const result = await json<{ ticket: string; libraries: { id: number; name: string }[] }>('/api/setup/discover', payload);
+    setupTicket = result.ticket;
+    for (const library of result.libraries) {
+      const label = make('label', 'setup-option');
+      const checkbox = make('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = String(library.id);
+      checkbox.checked = true;
+      label.append(checkbox, make('span', '', library.name));
+      libraryList.append(label);
+    }
+    finishButton.disabled = false;
+    setupStep(true);
+    libraryList.querySelector('input')?.focus();
+  } catch (error) {
+    setupMessage(error instanceof Error ? error.message : 'Could not connect. Try again.');
+  } finally { discoverButton.disabled = false; }
+});
+
+libraryList.addEventListener('change', () => {
+  finishButton.disabled = !libraryList.querySelector('input:checked');
+});
+backButton.addEventListener('click', () => {
+  setupStep(false);
+  setupKey.focus();
+});
+librariesForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!setupTicket || finishButton.disabled) return;
+  const libraryIds = [...libraryList.querySelectorAll<HTMLInputElement>('input:checked')].map(input => Number(input.value));
+  finishButton.disabled = backButton.disabled = true;
+  const checkboxes = libraryList.querySelectorAll<HTMLInputElement>('input');
+  checkboxes.forEach(input => { input.disabled = true; });
+  setupMessage('', 'Validating library access and importing your books…');
+  try {
+    const next = await json('/api/setup/finish', { ticket: setupTicket, libraryIds });
+    setupTicket = null;
+    connectForm.reset();
+    libraryList.replaceChildren();
+    showSetup(false);
+    render(next, await prepareChoices(next));
+    await finishEntrance();
+  } catch (error) {
+    setupMessage(error instanceof Error ? error.message : 'Could not finish setup. Try again.');
+  } finally {
+    finishButton.disabled = backButton.disabled = false;
+    checkboxes.forEach(input => { input.disabled = false; });
+  }
+});
+
 async function open() {
   try {
+    const status = await json<{ configured: boolean; existingQueue: boolean }>('/api/setup/status');
+    if (!status.configured) {
+      element('setup-migration').hidden = !status.existingQueue;
+      showSetup(true);
+      return;
+    }
     const next = await json('/api/state');
     render(next, await prepareChoices(next));
   }

@@ -2,8 +2,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BookOrbit, BookOrbitError, readBookOrbitConfig } from './bookorbit.ts';
-import { Store, ActionError, ConflictError, type Action } from './store.ts';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { BookOrbit, BookOrbitError, readBookOrbitConnection, type BookOrbitConfig } from './bookorbit.ts';
+import { loadConfig, saveConfig } from './config.ts';
+import { Store, ActionError, ConflictError, savedSource, type Action } from './store.ts';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 const assets = new Map([
@@ -69,14 +71,72 @@ function parseAction(value: Record<string, unknown>): Action {
 }
 
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
-  const config = readBookOrbitConfig(env);
-  const orbit = new BookOrbit(config);
   const dataDir = env.DATA_DIR ?? 'data';
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  const store = new Store(join(dataDir, 'cover-call.sqlite'), config.url);
+  const database = join(dataDir, 'cover-call.sqlite');
+  const config = loadConfig(dataDir, env);
+  let active = config ? { orbit: new BookOrbit(config), store: new Store(database, config.url) } : null;
+  const originalSource = active ? null : savedSource(database);
+  let setupCode = active ? null : randomBytes(16).toString('hex');
+  let setupBusy = false;
+  let draft: { ticket: string; config: BookOrbitConfig } | null = null;
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+  function clearDraft() {
+    draft = null;
+    clearTimeout(draftTimer);
+  }
+  function validSecret(submitted: unknown, expected: string | null) {
+    return typeof submitted === 'string' && expected !== null && submitted.length === expected.length
+      && Buffer.byteLength(submitted) === expected.length && timingSafeEqual(Buffer.from(submitted), Buffer.from(expected));
+  }
+
+  async function setup(path: string, value: Record<string, unknown>, res: ServerResponse) {
+    if (active) return sendJSON(res, 409, { error: 'Cover Call is already configured.' });
+    if (setupBusy) return sendJSON(res, 409, { error: 'Setup is in progress. Please wait.' });
+    setupBusy = true;
+    try {
+      if (path === '/api/setup/discover') {
+        if (!validSecret(value.code, setupCode)) return sendJSON(res, 403, { error: 'Invalid setup code. Check the Cover Call startup logs.' });
+        clearDraft();
+        if (typeof value.url !== 'string' || typeof value.key !== 'string') throw new ActionError('Enter the BookOrbit server URL and API key.');
+        let connection;
+        try {
+          connection = readBookOrbitConnection({ BOOKORBIT_URL: value.url.trim(), BOOKORBIT_API_KEY: value.key, BOOKORBIT_PAGE_SIZE: env.BOOKORBIT_PAGE_SIZE });
+        } catch { throw new ActionError('Enter a valid HTTP(S) base URL and dedicated API key.'); }
+        if (originalSource && connection.url !== originalSource) throw new ActionError('This queue belongs to a different BookOrbit URL. Enter the original URL to retain your queue.');
+        const candidate = { ...connection, libraryIds: [] };
+        const libraries = await new BookOrbit(candidate).libraries();
+        if (!libraries.length) throw new ActionError('This key cannot access any libraries. Check its library permissions.');
+        const ticket = randomBytes(32).toString('hex');
+        draft = { ticket, config: { ...candidate, libraryIds: libraries.map(library => library.id) } };
+        draftTimer = setTimeout(clearDraft, 10 * 60 * 1000);
+        draftTimer.unref();
+        return sendJSON(res, 200, { ticket, libraries });
+      }
+      if (!draft || !validSecret(value.ticket, draft.ticket)) return sendJSON(res, 403, { error: 'Setup session expired or invalid. Connect to BookOrbit again.' });
+      const ids = value.libraryIds;
+      if (!Array.isArray(ids) || !ids.length || !ids.every(id => draft!.config.libraryIds.includes(id))) throw new ActionError('Select at least one available library.');
+      const candidate = { ...draft.config, libraryIds: [...new Set<number>(ids)].sort((a, b) => a - b) };
+      const orbit = new BookOrbit(candidate);
+      const available = await orbit.libraries();
+      if (!candidate.libraryIds.every(id => available.some(library => library.id === id))) {
+        throw new ActionError('Library access changed. Connect to BookOrbit again.');
+      }
+      const books = await orbit.books();
+      const store = new Store(database, candidate.url);
+      try { saveConfig(dataDir, candidate); }
+      catch (error) { store.close(); throw error; }
+      active = { orbit, store };
+      setupCode = null;
+      clearDraft();
+      store.sync(books);
+      return sendJSON(res, 200, store.snapshot());
+    } finally { setupBusy = false; }
+  }
+
   const hosts = new Set((env.APP_ALLOWED_HOSTS ?? 'localhost,127.0.0.1,[::1]').split(',').map(h => h.trim().toLowerCase()));
   let refreshing: Promise<void> | null = null;
-  function refresh(): Promise<void> {
+  function refresh({ orbit, store }: NonNullable<typeof active>): Promise<void> {
     if (!refreshing) {
       refreshing = (async () => {
         try { store.sync(await orbit.books()); }
@@ -100,12 +160,16 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
       const path = new URL(req.url, 'http://local').pathname;
       if (req.method === 'GET') {
         if (path === '/health') return sendJSON(res, 200, { ok: true });
-        if (path === '/api/state') return sendJSON(res, 200, store.snapshot());
+        if (path === '/api/setup/status') return sendJSON(res, 200, { configured: !!active, existingQueue: !active && !!originalSource });
+        if (path === '/api/state') {
+          if (!active) return sendJSON(res, 409, { error: 'Complete Cover Call setup first.' });
+          return sendJSON(res, 200, active.store.snapshot());
+        }
         const cover = /^\/api\/cover\/([1-9]\d*)$/.exec(path);
         if (cover) {
           const id = Number(cover[1]);
-          if (!Number.isSafeInteger(id) || !store.cover(id)) return sendJSON(res, 404, { error: 'Cover unavailable.' });
-          const image = await orbit.cover(id);
+          if (!active || !Number.isSafeInteger(id) || !active.store.cover(id)) return sendJSON(res, 404, { error: 'Cover unavailable.' });
+          const image = await active.orbit.cover(id);
           if (!image) return sendJSON(res, 404, { error: 'Cover unavailable.' });
           res.writeHead(200, { 'Content-Type': image.type, 'Cache-Control': 'private, max-age=3600', 'Content-Length': image.data.length });
           res.end(image.data);
@@ -120,20 +184,27 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           return;
         }
       }
+      if (req.method === 'POST' && (path === '/api/setup/discover' || path === '/api/setup/finish')) {
+        if (!sameOrigin(req)) return sendJSON(res, 403, { error: 'Cross-origin requests are forbidden.' });
+        if (active) return sendJSON(res, 409, { error: 'Cover Call is already configured.' });
+        return await setup(path, await body(req), res);
+      }
       if (req.method === 'POST' && (path === '/api/refresh' || path === '/api/action')) {
         if (!sameOrigin(req)) return sendJSON(res, 403, { error: 'Cross-origin requests are forbidden.' });
+        if (!active) return sendJSON(res, 409, { error: 'Complete Cover Call setup first.' });
         const value = await body(req);
         if (path === '/api/refresh') {
-          await refresh();
-          return sendJSON(res, 200, store.snapshot());
+          await refresh(active);
+          return sendJSON(res, 200, active.store.snapshot());
         }
         if (typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision)) throw new ActionError('Missing queue revision.');
-        return sendJSON(res, 200, store.action(value.revision, parseAction(value)));
+        return sendJSON(res, 200, active.store.action(value.revision, parseAction(value)));
       }
       return sendJSON(res, 404, { error: 'Not found.' });
     } catch (error) {
-      if (error instanceof ConflictError) return sendJSON(res, 409, { error: error.message, state: store.snapshot() });
+      if (error instanceof ConflictError && active) return sendJSON(res, 409, { error: error.message, state: active.store.snapshot() });
       if (error instanceof ActionError) return sendJSON(res, 400, { error: error.message });
+      if (error instanceof BookOrbitError) return sendJSON(res, 502, { error: error.message });
       // Upstream errors and request headers are intentionally never logged or returned verbatim.
       console.error('Request failed.');
       if (!res.headersSent) sendJSON(res, 500, { error: 'An internal error occurred.' });
@@ -142,7 +213,10 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
-  server.once('close', () => store.close());
+  server.once('listening', () => {
+    if (setupCode) console.log(`Cover Call setup code: ${setupCode}`);
+  });
+  server.once('close', () => { clearDraft(); active?.store.close(); });
   return server;
 }
 

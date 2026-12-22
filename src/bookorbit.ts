@@ -15,6 +15,11 @@ export interface BookOrbitConfig {
   pageSize: number;
 }
 
+export interface Library {
+  id: number;
+  name: string;
+}
+
 export class BookOrbitError extends Error {}
 
 const AUDIO = new Set(['m4b', 'm4a', 'mp3', 'opus', 'flac', 'ogg']);
@@ -38,7 +43,7 @@ function contract(condition: unknown): asserts condition {
   if (!condition) throw new BookOrbitError('BookOrbit returned an unexpected response. Check API compatibility.');
 }
 
-export function readBookOrbitConfig(env: NodeJS.ProcessEnv): BookOrbitConfig {
+export function readBookOrbitConnection(env: NodeJS.ProcessEnv): Omit<BookOrbitConfig, 'libraryIds'> {
   let url: URL;
   try { url = new URL(env.BOOKORBIT_URL ?? ''); }
   catch { throw new Error('Set BOOKORBIT_URL to your BookOrbit server URL.'); }
@@ -49,13 +54,18 @@ export function readBookOrbitConfig(env: NodeJS.ProcessEnv): BookOrbitConfig {
   if (!key || key === 'replace-with-a-dedicated-read-only-key' || /[\r\n]/.test(key)) {
     throw new Error('Set BOOKORBIT_API_KEY to a dedicated read-only key.');
   }
+  const pageSize = Number(env.BOOKORBIT_PAGE_SIZE ?? 100);
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 200) throw new Error('BOOKORBIT_PAGE_SIZE must be 1–200.');
+  return { url: url.href.replace(/\/+$/, ''), key, pageSize };
+}
+
+export function readBookOrbitConfig(env: NodeJS.ProcessEnv): BookOrbitConfig {
+  const connection = readBookOrbitConnection(env);
   const ids = (env.BOOKORBIT_LIBRARY_IDS ?? '').split(',').map(id => id.trim());
   if (!ids.length || ids.some(id => !/^\d+$/.test(id) || !positiveId(Number(id)))) {
     throw new Error('Set BOOKORBIT_LIBRARY_IDS to comma-separated positive library IDs.');
   }
-  const pageSize = Number(env.BOOKORBIT_PAGE_SIZE ?? 100);
-  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 200) throw new Error('BOOKORBIT_PAGE_SIZE must be 1–200.');
-  return { url: url.href.replace(/\/+$/, ''), key, libraryIds: [...new Set(ids.map(Number))].sort((a, b) => a - b), pageSize };
+  return { ...connection, libraryIds: [...new Set(ids.map(Number))].sort((a, b) => a - b) };
 }
 
 async function boundedBody(response: Response, maxBytes: number): Promise<Buffer> {
@@ -112,6 +122,19 @@ export class BookOrbit {
       if (error instanceof BookOrbitError) throw error;
       throw new BookOrbitError('Could not read a complete BookOrbit response.');
     }
+  }
+
+  async libraries(): Promise<Library[]> {
+    const result = await this.json('libraries');
+    contract(Array.isArray(result));
+    const seen = new Set<number>();
+    return result.map(library => {
+      contract(record(library) && positiveId(library.id) && typeof library.name === 'string'
+        && library.name.trim() && !seen.has(library.id) && !library.name.includes(this.config.key));
+      const id = Number(library.id);
+      seen.add(id);
+      return { id, name: library.name };
+    });
   }
 
   private async eligibility(card: Record<string, unknown>, libraryId: number): Promise<Book | null> {
