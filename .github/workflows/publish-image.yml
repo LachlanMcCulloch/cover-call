@@ -1,0 +1,73 @@
+name: Publish Intel container
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+concurrency:
+  group: cover-call-ghcr-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/lachlanmcculloch/cover-call
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - name: Verify release version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test "$(node -p "require('./package.json').version")" = "$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Check existing registry versions
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          image = os.environ['IMAGE'].removeprefix('ghcr.io/')
+          token_url = f'https://ghcr.io/token?service=ghcr.io&scope=repository:{image}:pull'
+          with urllib.request.urlopen(token_url, timeout=30) as response:
+              token = json.load(response)['token']
+          url = f'https://ghcr.io/v2/{image}/tags/list'
+          request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token})
+          with urllib.request.urlopen(request, timeout=30) as response:
+              tags = json.load(response)['tags']
+          version = os.environ['VERSION']
+          if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+              raise SystemExit('Choose a numbered release version.')
+          def number(tag):
+              return tuple(map(int, tag.split('.')))
+          published = [number(tag) for tag in tags if re.fullmatch(r'\d+\.\d+\.\d+', tag)]
+          if published and number(version) <= max(published):
+              raise SystemExit('Choose a version newer than all published GHCR versions.')
+          PY
+      - name: Test application
+        run: |
+          npm ci
+          npm run check
+          npm run build
+          npm test
+      - name: Log in to GitHub Container Registry
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and publish Linux AMD64 image
+        run: |
+          docker buildx build --push --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --tag "${IMAGE}:${VERSION}" \
+            --tag "${IMAGE}:latest" \
+            --tag "${IMAGE}:${VERSION%%.*}" \
+            .
+      - name: Verify published image
+        run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"

@@ -1,7 +1,7 @@
 services:
   cover-call:
-    image: cover-call:1.2.0
-    pull_policy: never
+    image: ${COVER_CALL_IMAGE:-ghcr.io/lachlanmcculloch/cover-call:1.3.0}
+    pull_policy: ${COVER_CALL_PULL_POLICY:-missing}
     init: true
     restart: unless-stopped
     environment:

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { existsSync } from 'node:fs';
 import type { Book } from './bookorbit.ts';
 
 type Pair = [number, number];
@@ -9,37 +10,68 @@ export type Action = { type: 'vote'; winner: number } | { type: 'skip' } | { typ
 export class ActionError extends Error {}
 export class ConflictError extends Error {}
 
+export function savedSource(path: string): string | null {
+  if (!existsSync(path)) return null;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const scoped = db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name='account_id'").get();
+    const source = scoped ? db.prepare('SELECT source FROM settings WHERE account_id=?').get(OWNER_ACCOUNT)?.source : db.prepare('SELECT source FROM settings WHERE singleton=1').get()?.source;
+    if (typeof source !== 'string') throw new Error('Invalid queue database.');
+    return source;
+  } finally { db.close(); }
+}
+
 const pairKey = (a: number, b: number) => a < b ? `${a}:${b}` : `${b}:${a}`;
 
-/** First let every unpinned book challenge a leader, then refine adjacent positions.
- * Each refinement vote involves a book with fewer than three votes, which bounds
- * useful recorded comparisons to O(n) for a stable library. Manual anchors split
- * the active queue into segments that automated promotions cannot cross.
+/** Discover new books in pairs, then refine nearby ranks. Each vote involves a
+ * book with fewer than three comparisons, so useful votes remain bounded by
+ * the size of a stable library. Manual anchors divide the eligible segments.
  */
-function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set<string>): Pair | null {
+function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set<string>, recent: Pair | null): Pair | null {
   const segments: BookRow[][] = [[]];
   for (const book of queue) {
     if (book.pinned) segments.push([]);
     else segments.at(-1)!.push(book);
   }
-  for (const segment of segments) {
-    for (const candidate of segment) {
-      if (counts.has(candidate.id)) continue;
-      // The first three positions are sufficient alternatives when a matchup was skipped.
-      for (const opponent of segment.slice(0, 3)) {
-        if (opponent.id === candidate.id || excluded.has(pairKey(candidate.id, opponent.id))) continue;
-        return opponent.position < candidate.position ? [opponent.id, candidate.id] : [candidate.id, opponent.id];
+  const overlap = (a: number, b: number) => Number(recent?.includes(a) ?? false) + Number(recent?.includes(b) ?? false);
+  const pair = (a: BookRow, b: BookRow): Pair => a.position < b.position ? [a.id, b.id] : [b.id, a.id];
+
+  // Give two unseen books a chance together before matching a newcomer with
+  // an established book. Prefer a completely fresh matchup after a vote or skip.
+  for (const unseenOnly of [true, false]) {
+    for (const avoidRecent of [true, false]) {
+      for (const segment of segments) {
+        const unseen = segment.filter(book => !counts.has(book.id));
+        const opponents = unseenOnly ? unseen : [...segment].sort((a, b) => (counts.get(a.id) ?? 0) - (counts.get(b.id) ?? 0));
+        for (const candidate of unseen) {
+          if (avoidRecent && recent?.includes(candidate.id)) continue;
+          for (const opponent of opponents) {
+            if (opponent.id === candidate.id || (avoidRecent && recent?.includes(opponent.id)) || excluded.has(pairKey(candidate.id, opponent.id))) continue;
+            return pair(candidate, opponent);
+          }
+        }
       }
     }
   }
+
+  // Spread refinement across neighboring ranks, favoring under-compared books
+  // and avoiding the last two covers whenever there is another eligible pair.
+  let best: Pair | null = null;
+  let bestOverlap = Infinity, bestCount = Infinity;
   for (const segment of segments) {
     for (let i = 0; i + 1 < segment.length; i++) {
       const a = segment[i].id, b = segment[i + 1].id;
-      if ((counts.get(a) ?? 0) >= 3 && (counts.get(b) ?? 0) >= 3) continue;
-      if (!excluded.has(pairKey(a, b))) return [a, b];
+      const aCount = counts.get(a) ?? 0, bCount = counts.get(b) ?? 0;
+      if ((aCount >= 3 && bCount >= 3) || excluded.has(pairKey(a, b))) continue;
+      const shared = overlap(a, b), total = aCount + bCount;
+      if (shared < bestOverlap || (shared === bestOverlap && total < bestCount)) {
+        best = [a, b];
+        bestOverlap = shared;
+        bestCount = total;
+      }
     }
   }
-  return null;
+  return best;
 }
 
 export const OWNER_ACCOUNT = 'owner';
@@ -123,10 +155,12 @@ export class Store {
     const counts = new Map<number, number>();
     const voted = new Set<string>();
     const skipped = new Set<string>();
-    const rows = this.db.prepare("SELECT kind,left_id,right_id,skip_round FROM events WHERE account_id=? AND undone=0 AND kind IN ('vote','skip')").all(this.accountId) as unknown as Event[];
+    const rows = this.db.prepare("SELECT kind,left_id,right_id,skip_round FROM events WHERE account_id=? AND undone=0 AND kind IN ('vote','skip') ORDER BY id").all(this.accountId) as unknown as Event[];
     let votes = 0;
+    let recent: Pair | null = null;
     for (const event of rows) {
       const a = event.left_id!, b = event.right_id!;
+      recent = [a, b];
       if (event.kind === 'vote') {
         votes++;
         voted.add(pairKey(a, b));
@@ -134,7 +168,7 @@ export class Store {
         counts.set(b, (counts.get(b) ?? 0) + 1);
       } else if (event.skip_round === round) skipped.add(pairKey(a, b));
     }
-    return { counts, voted, skipped, votes };
+    return { counts, voted, skipped, votes, recent };
   }
 
   private setPair(pair: Pair | null) {
@@ -143,7 +177,7 @@ export class Store {
 
   private ensurePair(preferred: Pair | null) {
     const queue = this.queue();
-    const { counts, voted, skipped } = this.history(this.settings().skip_round);
+    const { counts, voted, skipped, recent } = this.history(this.settings().skip_round);
     const excluded = new Set([...voted, ...skipped]);
     if (preferred) {
       const a = queue.findIndex(b => b.id === preferred[0]);
@@ -154,7 +188,7 @@ export class Store {
         return;
       }
     }
-    this.setPair(choosePair(queue, counts, excluded));
+    this.setPair(choosePair(queue, counts, excluded, recent));
   }
 
   private currentPair(settings: Settings): Pair | null {
@@ -194,7 +228,7 @@ export class Store {
   snapshot() {
     const settings = this.settings();
     const queue = this.queue();
-    const { counts, votes, voted, skipped } = this.history(settings.skip_round);
+    const { counts, votes, voted, skipped, recent } = this.history(settings.skip_round);
     const pair = this.currentPair(settings);
     return {
       revision: settings.revision,
@@ -210,7 +244,7 @@ export class Store {
       stale: Boolean(settings.last_error),
       refreshError: settings.last_error,
       canUndo: Boolean(this.db.prepare('SELECT id FROM events WHERE account_id=? AND undone=0 ORDER BY id DESC LIMIT 1').get(this.accountId)),
-      canRetry: !pair && skipped.size > 0 && Boolean(choosePair(queue, counts, voted)),
+      canRetry: !pair && skipped.size > 0 && Boolean(choosePair(queue, counts, voted, recent)),
     };
   }
 
@@ -229,6 +263,19 @@ export class Store {
     updated.splice(to - first, 0, moved);
     this.assignOrder(updated);
     return original;
+  }
+
+  resetRanking(revision: number) {
+    this.transaction(() => {
+      if (revision !== this.settings().revision) throw new ConflictError('The queue changed. Review it before resetting.');
+      this.db.prepare('DELETE FROM events WHERE account_id=?').run(this.accountId);
+      this.db.prepare(`WITH ranked AS (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rank FROM books WHERE account_id=?)
+        UPDATE books SET position=ranked.rank, pinned=0 FROM ranked WHERE books.account_id=? AND books.id=ranked.id`).run(this.accountId, this.accountId);
+      this.db.prepare('UPDATE settings SET skip_round=0 WHERE account_id=?').run(this.accountId);
+      this.ensurePair(null);
+      this.bump();
+    });
+    return this.snapshot();
   }
 
   action(revision: number, action: Action) {

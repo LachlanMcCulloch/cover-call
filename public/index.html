@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#17191e">
   <title>Cover Call · Reading queue</title>
-  <link rel="stylesheet" href="/style.css?v=stable-press">
-  <script type="module" src="/app.js?v=stable-press"></script>
+  <link rel="stylesheet" href="/style.css?v=setup">
+  <script type="module" src="/app.js?v=setup"></script>
 </head>
 <body>
   <header class="site-header">
@@ -19,6 +19,43 @@
       </div></div>
     </div>
   </header>
+  <main id="setup" class="setup" aria-labelledby="setup-heading" hidden>
+    <div class="setup-card">
+      <p id="setup-step" class="setup-step">Step 1 of 2</p>
+      <h1 id="setup-heading">Connect to <span>BookOrbit</span></h1>
+      <p id="setup-intro" class="setup-description">Connect Cover Call to your library to start ranking your unstarted books.</p>
+      <p id="setup-migration" class="notice" hidden>There is an existing reading queue in this data volume. Keep using the same BookOrbit instance and key owner to preserve your rankings.</p>
+      <form id="setup-connect" autocomplete="off">
+        <label id="setup-code-label" for="setup-code">Cover Call setup code</label>
+        <input id="setup-code" type="password" autocomplete="off" required spellcheck="false" autocapitalize="off" aria-describedby="setup-code-help">
+        <p id="setup-code-help" class="setup-help">Find the setup code in Cover Call's startup logs.</p>
+        <label for="setup-url">BookOrbit URL</label>
+        <input id="setup-url" type="url" placeholder="https://bookorbit.example" autocomplete="off" required spellcheck="false" autocapitalize="off" aria-describedby="setup-url-help">
+        <p id="setup-url-help" class="setup-help">Use the base URL reachable from Cover Call's server.</p>
+        <label for="setup-key">Read-only API key</label>
+        <input id="setup-key" type="password" autocomplete="off" required spellcheck="false" autocapitalize="off" aria-describedby="setup-key-help">
+        <p id="setup-key-help" class="setup-help">In BookOrbit, open Settings → You → API keys. Create a dedicated read-only key with access to your chosen libraries.</p>
+        <label id="setup-confirm" class="setup-option" hidden><input id="setup-same-account" type="checkbox"> <span>This is the same BookOrbit instance and reading account.</span></label>
+        <button id="setup-discover" class="setup-primary" type="submit">Test connection</button>
+      </form>
+      <form id="setup-libraries" hidden>
+        <fieldset>
+          <legend>Libraries to include</legend>
+          <div id="setup-list" class="setup-list"></div>
+        </fieldset>
+        <button id="setup-finish" class="setup-primary" type="submit">Save and import books</button>
+        <button id="setup-back" class="setup-back" type="button">Back to connection</button>
+      </form>
+      <p id="setup-error" class="setup-error" role="alert" hidden></p>
+      <p id="setup-status" class="setup-help" role="status"></p>
+      <button id="settings-cancel" class="setup-back" type="button" hidden>Back to queue</button>
+      <section id="ranking-settings" class="ranking-settings" aria-labelledby="ranking-settings-heading" hidden>
+        <h2 id="ranking-settings-heading">Start over</h2>
+        <p>Clear your reading rankings and begin comparing your library again.</p>
+        <button id="reset-ranking" class="reset-ranking" type="button">Reset rankings…</button>
+      </section>
+    </div>
+  </main>
   <main class="workspace">
     <section id="compare" class="compare-section" aria-labelledby="question">
       <div id="sync-error" class="notice" role="status" hidden></div>
@@ -40,6 +77,11 @@
         <button id="skip" type="button" disabled>Skip matchup <span aria-hidden="true">→</span></button>
       </div>
       <p id="action-error" class="action-error" role="status" hidden></p>
+      <aside id="round-summary" class="round-summary" aria-labelledby="round-heading" hidden>
+        <p id="round-progress" class="round-progress"></p>
+        <h2 id="round-heading">Your top reads so far</h2>
+        <ol id="round-leaders"></ol>
+      </aside>
     </section>
     <section id="queue" class="queue-section" aria-labelledby="queue-heading">
       <div class="queue-heading">
@@ -58,6 +100,7 @@
     <div class="nav-inner">
       <a id="compare-tab" class="active" href="#compare" aria-current="location"><span class="compare-icon" aria-hidden="true"><i></i><i></i></span>Compare</a>
       <a id="queue-tab" href="#queue"><span class="queue-icon" aria-hidden="true"><i></i><i></i><i></i></span>Queue <span id="nav-count">0</span></a>
+      <button id="settings-tab" type="button">Settings</button>
     </div>
   </nav>
   <dialog id="move-dialog" aria-labelledby="move-heading">
@@ -68,6 +111,19 @@
       <input id="move-rank" type="number" inputmode="numeric" min="1" required>
       <p class="dialog-note">This book will be held at its new position until you release it.</p>
       <div class="dialog-actions"><button id="cancel-move" type="button">Cancel</button><button class="primary" type="submit">Save position</button></div>
+    </form>
+  </dialog>
+  <dialog id="reset-dialog" aria-labelledby="reset-heading" aria-describedby="reset-warning">
+    <form id="reset-form" autocomplete="off">
+      <h2 id="reset-heading">Are you absolutely sure?</h2>
+      <p id="reset-warning" class="reset-warning">This permanently removes all your votes, skipped matchups, manual rankings and held positions. You will start again with your current library. This cannot be undone.</p>
+      <label for="reset-code">Cover Call settings code</label>
+      <input id="reset-code" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off">
+      <p class="dialog-note">Find the settings code in the Cover Call container logs.</p>
+      <label for="reset-confirmation">Type <strong>RESET</strong> to confirm</label>
+      <input id="reset-confirmation" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" required>
+      <p id="reset-error" class="reset-warning" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="cancel-reset" type="button">Cancel</button><button id="confirm-reset" class="danger" type="submit" disabled>Reset rankings</button></div>
     </form>
   </dialog>
 </body>

@@ -104,15 +104,16 @@ test('the owner migration preserves the existing setup wizard connection without
   const directory = mkdtempSync(join(tmpdir(), 'cover-call-wizard-upgrade-'));
   const path = join(directory, 'cover-call.sqlite');
   try {
-    writeFileSync(join(directory, 'bookorbit.json'), JSON.stringify(legacy), { mode: 0o600 });
+    const saved = { ...legacy, url: 'http://new-host.invalid', queueSource: legacy.url, managed: true };
+    writeFileSync(join(directory, 'bookorbit.json'), JSON.stringify(saved), { mode: 0o600 });
     const original = new Store(path, legacy.url);
     original.sync([{ id: 7, libraryId: 1, title: 'Existing title', author: 'Author', hasCover: false, coverVersion: '1' }]);
     const previous = original.snapshot();
     original.close();
-    const app = createApp({ DATA_DIR: directory, COVER_CALL_SECRET: secret, COVER_CALL_ADMIN_PASSWORD: password });
+    const app = createApp({ DATA_DIR: directory, COVER_CALL_SECRET: secret, COVER_CALL_ADMIN_PASSWORD: password, BOOKORBIT_URL: legacy.url, BOOKORBIT_API_KEY: 'old-key', BOOKORBIT_LIBRARY_IDS: '2' });
     await new Promise<void>(resolve => app.close(() => resolve()));
     const accounts = new Accounts(path, secret);
-    try { assert.deepEqual(accounts.connection('owner'), { ...legacy, id: 'owner', serverId: accounts.servers()[0].id }); }
+    try { assert.deepEqual(accounts.connection('owner'), { ...legacy, url: saved.url, queueSource: saved.queueSource, id: 'owner', serverId: accounts.servers()[0].id }); }
     finally { accounts.close(); }
     const migrated = new Store(path, legacy.url);
     try { assert.deepEqual(migrated.snapshot(), previous); } finally { migrated.close(); }

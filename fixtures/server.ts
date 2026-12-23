@@ -57,7 +57,10 @@ export function createMock() {
       if (path === '/fixture' && req.method === 'GET') return json(res, 200, { calls });
       const allowed = req.headers['x-api-key'] === MOCK_KEY ? [1, 2] : req.headers['x-api-key'] === MOCK_READER_KEY ? [2] : [];
       if (!allowed.length) return json(res, 401, { error: 'Invalid key' });
-      if (path === '/api/v1/libraries' && req.method === 'GET') return json(res, 200, allowed.map(id => ({ id, name: `Library ${id}` })));
+      if (path === '/api/v1/libraries' && req.method === 'GET') {
+        calls.push({ method: req.method, path });
+        return json(res, 200, allowed.map(id => ({ id, name: id === 1 ? 'Fiction' : 'Non-fiction', accessLevel: 'viewer' })));
+      }
       const query = /^\/api\/v1\/libraries\/(\d+)\/books$/.exec(path);
       if (req.method === 'POST' && query) {
         const id = Number(query[1]);

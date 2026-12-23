@@ -152,8 +152,8 @@ let chrome: ChildProcess | undefined;
 let browser: Browser | undefined;
 async function launchApp(overrides: NodeJS.ProcessEnv = {}) {
   app = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/server.ts'], {
-    cwd: root, env: { ...process.env, BOOKORBIT_URL: mockURL, BOOKORBIT_API_KEY: MOCK_KEY,
-      BOOKORBIT_LIBRARY_IDS: '1,2', BOOKORBIT_PAGE_SIZE: '3', DATA_DIR: join(tmp, 'data'),
+    cwd: root, env: { ...process.env, BOOKORBIT_URL: '', BOOKORBIT_API_KEY: '',
+      BOOKORBIT_LIBRARY_IDS: '', BOOKORBIT_PAGE_SIZE: '3', DATA_DIR: join(tmp, 'data'),
       PORT: String(appPort), LISTEN_HOST: '127.0.0.1', APP_ALLOWED_HOSTS: '127.0.0.1', COVER_CALL_ADMIN_USERNAME: 'admin', COVER_CALL_ADMIN_PASSWORD: '', COVER_CALL_SECRET: '', COVER_CALL_SECURE_COOKIE: 'false', ...overrides },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -186,8 +186,35 @@ try {
   await browser.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await browser.send('Page.navigate', { url: appURL });
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup").hidden'), 'first-launch setup');
+  assert(await browser.evaluate<boolean>('document.documentElement.scrollWidth === 390 && innerWidth === 390 && document.querySelector(".workspace").hidden && document.querySelector("#setup-key").type === "password"'));
+  const code = await until(() => logs.join('').match(/Cover Call setup code: ([a-f0-9]{32})/)?.[1], 'setup code');
+  async function fill(selector: string, value: string) {
+    await browser!.click(selector);
+    await browser!.send('Runtime.evaluate', { expression: `document.querySelector(${JSON.stringify(selector)}).select()` });
+    await browser!.send('Input.insertText', { text: value });
+  }
+  await fill('#setup-code', code);
+  await fill('#setup-url', mockURL);
+  await fill('#setup-key', 'invalid-fixture-key');
+  await browser.click('#setup-discover');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#setup-error").textContent.includes("401")'), 'invalid key error');
+  assert(await browser.evaluate<boolean>('document.querySelector("#setup-key").value === ""'));
+  await fill('#setup-key', MOCK_KEY);
+  await browser.click('#setup-discover');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup-libraries").hidden'), 'library selection');
+  assert.deepEqual(await browser.evaluate<string[]>('[...document.querySelectorAll("#setup-list .setup-option span")].map(node=>node.textContent)'), ['Fiction', 'Non-fiction']);
+  assert(await browser.evaluate<boolean>('document.querySelector("#setup-key").value === "" && localStorage.length === 0 && sessionStorage.length === 0 && document.cookie === ""'));
+  await browser.click('#setup-list .setup-option:nth-child(1)');
+  await browser.click('#setup-list .setup-option:nth-child(2)');
+  assert(await browser.evaluate<boolean>('document.querySelector("#setup-finish").disabled'));
+  await browser.click('#setup-list .setup-option:nth-child(1)');
+  await browser.click('#setup-list .setup-option:nth-child(2)');
+  await browser.click('#setup-finish');
   const initial = [101, 102, 103, 104, 105, 106, 201, 202, 203, 204];
   await browser.waitQueue(initial);
+  assert(await browser.evaluate<boolean>('document.querySelector("#setup").hidden && document.querySelector("#setup-key").value === "" && localStorage.length === 0 && sessionStorage.length === 0'));
+  console.log('PASS phone setup wizard, invalid key, library selection and successful first import');
   assert.deepEqual(await browser.pair(), [101, 102]);
   assert(await browser.evaluate<boolean>('document.documentElement.scrollWidth === 390 && innerWidth === 390'));
   assert(await until(() => browser!.evaluate<boolean>('[...document.querySelectorAll(".book-choice img")].length === 2 && [...document.querySelectorAll(".book-choice img")].every(img => img.complete && img.naturalWidth > 0)'), 'both covers loaded'));
@@ -252,6 +279,7 @@ try {
   const voteTransitions = await browser.transitions();
   assert(voteTransitions.some(transition => transition.phase === 'voting' && transition.books.some(book => book.id === 102 && book.chosen && book.animated) && transition.books.some(book => book.id === 101 && book.stationary && !book.animated)), 'Only the selected book receives the choice animation after the click');
   const afterVote = await browser.pair();
+  assert.deepEqual(afterVote, [103, 104], 'The next discovery matchup contains two entirely new books');
   assert(voteTransitions.some(transition => transition.phase === 'dealing' && transition.outgoing.join(',') === initial.slice(0, 2).join(',') && transition.books.map(book => book.id).join(',') === afterVote.join(',')), 'Incoming pair overlaps the intact outgoing pair while transitioning');
   assert(await browser.evaluate<boolean>('!document.querySelector(".outgoing-deck")'), 'Outgoing layer is removed after animation');
   assert(voteTransitions.some(transition => transition.phase === 'dealing' && transition.books.map(book => book.id).join(',') === afterVote.join(',') && transition.books.every(book => book.ready)), 'Incoming cover images are decoded before entrance');
@@ -340,10 +368,60 @@ try {
   assert.equal((await state()).queue[0].pinned, true);
   console.log('PASS actual app process restart preserves queue, votes, manual pin, archive and current matchup');
 
+  await browser.idle();
+  await browser.click('#settings-tab');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup").hidden'), 'settings screen');
+  const settingsCode = await until(() => logs.join('').match(/Cover Call settings code: ([a-f0-9]{32})/g)?.at(-1)?.split(': ')[1], 'settings code');
+  assert.equal(await browser.evaluate<string>('document.querySelector("#setup-url").value'), mockURL);
+  await fill('#setup-code', settingsCode);
+  await browser.click('#setup-discover');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#setup-status").textContent.includes("Connection successful")'), 'successful connection feedback');
+  assert.equal(await browser.evaluate<number>('document.querySelectorAll("#setup-list input:checked").length'), 2);
+  await browser.click('#setup-finish');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#setup").hidden'), 'settings saved');
+  await browser.waitQueue(withNew.filter(id => id !== 102));
+  assert.equal((await state()).comparisons, persisted.comparisons);
+  console.log('PASS Settings tests and saves the connection while preserving the existing queue');
+
+  const count = (await state()).comparisons;
+  const milestone = Math.ceil((count + 1) / 6) * 6;
+  while ((await state()).comparisons < milestone && (await browser.pair()).length === 2) {
+    const previous = (await state()).comparisons;
+    await browser.click('.book-choice:first-child');
+    await until(async () => (await state()).comparisons === previous + 1, 'round vote saved');
+    await browser.idle();
+  }
+  assert(await browser.evaluate<boolean>('!document.querySelector("#round-summary").hidden'));
+  assert.deepEqual(await browser.evaluate<string[]>('[...document.querySelectorAll("#round-leaders li")].map(li => li.textContent)'), (await state()).queue.slice(0, 3).map((book: { title: string }) => book.title));
+  console.log('PASS varied matchups and periodic top-three ranking summary');
+
+  await browser.click('#settings-tab');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup").hidden'), 'settings for reset');
+  await browser.click('#reset-ranking');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#reset-dialog").open'), 'reset confirmation dialog');
+  assert(await browser.evaluate<boolean>('document.querySelector("#confirm-reset").disabled'));
+  await fill('#reset-code', settingsCode);
+  await fill('#reset-confirmation', 'WRONG');
+  assert(await browser.evaluate<boolean>('document.querySelector("#confirm-reset").disabled'));
+  await browser.click('#cancel-reset');
+  assert.equal((await state()).comparisons, milestone);
+  await browser.click('#reset-ranking');
+  await fill('#reset-code', settingsCode);
+  await fill('#reset-confirmation', 'RESET');
+  await browser.click('#confirm-reset');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#setup").hidden'), 'ranking reset completed');
+  await browser.waitQueue((await state()).queue.map((book: { id: number }) => book.id));
+  assert.equal((await state()).comparisons, 0);
+  assert.equal((await state()).canUndo, false);
+  assert(await browser.evaluate<boolean>('document.querySelector("#round-summary").hidden'));
+  console.log('PASS reset requires typed confirmation and restarts rankings');
+
   for (const event of browser.events) {
     if (event.method === 'Network.requestWillBeSent') {
       assert(event.params.request.url.startsWith(appURL), `Unexpected browser destination ${event.params.request.url}`);
-      assert(!JSON.stringify(event.params.request).includes(MOCK_KEY));
+      if (event.params.request.url === `${appURL}/api/setup/discover`) {
+        assert(!JSON.stringify(event.params.request.headers).includes(MOCK_KEY));
+      } else assert(!JSON.stringify(event.params.request).includes(MOCK_KEY));
     }
     if (event.method === 'Network.requestWillBeSentExtraInfo') assert(!JSON.stringify(event.params.headers).includes(MOCK_KEY));
   }
@@ -366,6 +444,7 @@ try {
   console.log('PASS browser destinations, request headers and client assets contain no key; cross-origin and foreign Host rejected');
 
   // Enable accounts on the actual existing database, then exercise account setup in the browser.
+  const preUpgrade = await state();
   const secret = 'c'.repeat(64);
   const adminPassword = 'fixture-owner-password';
   const readerPassword = 'fixture-reader-password';
@@ -386,9 +465,9 @@ try {
   await until(() => browser!.evaluate<boolean>('location.pathname === "/account" && !document.querySelector("#login-panel").hidden'), 'sign-in screen');
   await fillForm('login-form', { username: 'admin', password: adminPassword });
   await until(() => browser!.evaluate<boolean>('location.pathname === "/" && document.querySelector("#account-link") && !document.querySelector("#account-link").hidden'), 'owner queue');
-  await browser.waitQueue(persisted.queue.map((book: any) => book.id));
+  await browser.waitQueue(preUpgrade.queue.map((book: any) => book.id));
   const ownerState = await browser.evaluate<any>('fetch("/api/state").then(r => r.json())');
-  assert.equal(ownerState.comparisons, persisted.comparisons);
+  assert.equal(ownerState.comparisons, preUpgrade.comparisons);
   assert.equal(ownerState.scope, 'owner');
   await browser.click('#account-link');
   await until(() => browser!.evaluate<boolean>('!document.querySelector("#admin-panel")?.hidden && document.querySelector("#server-list li") !== null'), 'admin settings');
@@ -404,7 +483,7 @@ try {
   assert(await browser.evaluate<boolean>('document.querySelector("#admin-panel").hidden'));
   await browser.evaluate(`document.querySelector('#orbit-server').selectedIndex = 0; document.querySelector('#orbit-server').dispatchEvent(new Event('change')); document.querySelector('#orbit-key').value = ${JSON.stringify(MOCK_READER_KEY)};`);
   await browser.click('#load-libraries');
-  await until(() => browser!.evaluate<boolean>('document.querySelector("#library-list").textContent.includes("Library 2")'), 'reader libraries loaded');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#library-list").textContent.includes("Non-fiction")'), 'reader libraries loaded');
   assert.equal(await browser.evaluate<number>('document.querySelectorAll("#library-list input").length'), 1);
   await browser.evaluate('document.querySelector("#library-list input").checked = true');
   await browser.click('#save-connection');
@@ -427,7 +506,9 @@ try {
   await browser.reload();
   await browser.waitQueue([202, 201, 203, 204]);
   await browser.click('#account-link');
-  await until(() => browser!.evaluate<boolean>('!document.querySelector("#logout")?.hidden'), 'reader account after restart');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#ranking-reset-panel")?.hidden && !document.querySelector("#logout")?.hidden'), 'reader account after restart');
+  await fillForm('ranking-reset-form', { password: readerPassword, confirmation: 'RESET' });
+  await until(async () => (await browser!.evaluate<any>('fetch("/api/state").then(r => r.json())')).comparisons === 0, 'reader ranking reset');
   await browser.click('#logout');
   await until(() => browser!.evaluate<boolean>('!document.querySelector("#login-panel")?.hidden && document.querySelector("#settings-panel")?.hidden'), 'reader signed out');
   await fillForm('login-form', { username: 'admin', password: adminPassword });

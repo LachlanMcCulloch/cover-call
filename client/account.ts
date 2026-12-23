@@ -73,6 +73,7 @@ async function loadSettings() {
   byId('logout').hidden = false;
   byId('account-identity').textContent = `${settings.account.username} · ${settings.account.role === 'admin' ? 'Administrator' : 'Reader'}`;
   byId('queue-link').hidden = !settings.activeServer;
+  byId('ranking-reset-panel').hidden = !settings.activeServer;
   byId('no-servers').hidden = Boolean(settings.servers.length);
   byId('connection-form').hidden = !settings.servers.length;
   serverSelect.replaceChildren(...settings.servers.map(server => option(server.id, server.name)));
@@ -149,6 +150,12 @@ onSubmit('connection-form', async () => {
 onSubmit('server-form', async form => { await api('/api/admin/servers', formValues(form)); form.reset(); await loadSettings(); message('BookOrbit server added.'); });
 onSubmit('user-form', async form => { await api('/api/admin/users', formValues(form)); form.reset(); await loadSettings(); message('Account created.'); });
 onSubmit('reset-form', async form => { await api('/api/admin/password', formValues(form)); form.reset(); message('Password reset. Previous sessions have been signed out.'); });
+onSubmit('ranking-reset-form', async form => {
+  const queue = await api<{ revision: number; scope: string }>('/api/state');
+  await api('/api/settings/reset-ranking', { ...formValues(form), revision: queue.revision, scope: queue.scope });
+  form.reset();
+  message('Your reading rankings have been reset.');
+});
 onSubmit('password-form', async form => { await api('/api/account/password', formValues(form)); form.reset(); location.replace('/account'); });
 byId('logout').addEventListener('click', async () => {
   try { await api('/api/logout', {}); location.replace('/account'); }
@@ -164,3 +171,5 @@ async function startAccount() {
   } catch (error) { message(error instanceof Error ? error.message : 'Could not load your account.'); }
 }
 void startAccount();
+
+export {};

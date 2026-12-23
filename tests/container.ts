@@ -23,7 +23,7 @@ const base = `http://127.0.0.1:${port}`;
 const context = process.env.DOCKER_CONTEXT ?? 'orbstack';
 const image = process.env.COVER_CALL_TEST_IMAGE ?? 'cover-call-cover-call:latest';
 const args = ['--context', context, 'compose', '-p', project, '--env-file', '.env.example', '-f', 'compose.yaml', '-f', override];
-const env: NodeJS.ProcessEnv = { ...process.env, BOOKORBIT_URL: 'http://mock:8790', BOOKORBIT_API_KEY: MOCK_KEY, BOOKORBIT_LIBRARY_IDS: '1,2', PORT: String(port), BIND_ADDRESS: '127.0.0.1', APP_ALLOWED_HOSTS: '127.0.0.1,localhost', COVER_CALL_ADMIN_USERNAME: 'admin', COVER_CALL_ADMIN_PASSWORD: '', COVER_CALL_SECRET: '', COVER_CALL_SECURE_COOKIE: 'false' };
+const env: NodeJS.ProcessEnv = { ...process.env, BOOKORBIT_URL: '', BOOKORBIT_API_KEY: '', BOOKORBIT_LIBRARY_IDS: '', PORT: String(port), BIND_ADDRESS: '127.0.0.1', APP_ALLOWED_HOSTS: '127.0.0.1,localhost', COVER_CALL_ADMIN_USERNAME: 'admin', COVER_CALL_ADMIN_PASSWORD: '', COVER_CALL_SECRET: '', COVER_CALL_SECURE_COOKIE: 'false' };
 writeFileSync(override, `services:
   cover-call:
     image: ${image}
@@ -69,7 +69,12 @@ try {
   assert(account.ok && (await account.text()).includes('id="login-form"'));
   const accountClient = await fetch(`${base}/account.js`);
   assert(accountClient.ok && (await accountClient.text()).includes('/api/login'));
-  const initial = await api('/api/refresh', {});
+  assert.deepEqual(await api('/api/setup/status'), { configured: false, existingQueue: false });
+  const code = compose('logs', '--no-color', 'cover-call').match(/Cover Call setup code: ([a-f0-9]{32})/)?.[1];
+  assert(code, 'Setup code appears in container logs');
+  const discovery = await api('/api/setup/discover', { code, url: 'http://mock:8790', key: MOCK_KEY });
+  assert.deepEqual(discovery.libraries, [{ id: 1, name: 'Fiction' }, { id: 2, name: 'Non-fiction' }]);
+  const initial = await api('/api/setup/finish', { ticket: discovery.ticket, libraryIds: [1, 2] });
   assert.equal(initial.stale, false, initial.refreshError);
   assert.equal(initial.queue.length, 10);
   assert.deepEqual(initial.matchup, [101, 102]);
@@ -84,12 +89,13 @@ try {
   assert.equal(skipped.queue[0].pinned, true);
   compose('up', '-d', '--force-recreate', '--no-deps', '--no-build', 'cover-call');
   await waitHealthy();
+  assert.equal((await api('/api/setup/status')).configured, true);
   assert.deepEqual(await api('/api/state'), skipped);
   const restored = await api('/api/refresh', {});
   assert.deepEqual(restored.queue, skipped.queue);
   assert.deepEqual(restored.matchup, skipped.matchup);
   assert.equal(restored.comparisons, skipped.comparisons);
-  console.log(`PASS ${context}: Compose import, cover proxy, vote, manual pin, skip and named-volume persistence across container recreation`);
+  console.log(`PASS ${context}: Compose setup, import, cover proxy, vote, manual pin, skip and named-volume configuration and queue persistence across container recreation`);
   env.COVER_CALL_ADMIN_PASSWORD = 'fixture-container-password';
   env.COVER_CALL_SECRET = 'd'.repeat(64);
   compose('up', '-d', '--force-recreate', '--no-deps', '--no-build', 'cover-call');

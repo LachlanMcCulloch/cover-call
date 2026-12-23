@@ -9,6 +9,8 @@
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+bookorbit.json
+.bookorbit-*.tmp
 
 /public/app.js
 /public/account.js

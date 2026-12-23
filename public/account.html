@@ -76,6 +76,15 @@
           </form>
         </div>
       </section>
+      <section class="account-panel" id="ranking-reset-panel" hidden>
+        <h2>Start over</h2>
+        <p>Clear all votes, skipped matchups, manual rankings and held positions for the current reading queue. This cannot be undone.</p>
+        <form id="ranking-reset-form" class="account-form">
+          <label>Current password<input name="password" type="password" required autocomplete="current-password" maxlength="256"></label>
+          <label>Type RESET to confirm<input name="confirmation" required autocomplete="off" pattern="RESET"></label>
+          <button type="submit">Reset rankings</button>
+        </form>
+      </section>
       <section class="account-panel">
         <h2>Change password</h2>
         <form id="password-form" class="account-form">

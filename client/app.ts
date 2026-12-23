@@ -252,6 +252,13 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
   const pairChanged = previousPair !== pairContent(state);
   resetTransition();
   const { queue } = state;
+  const summary = element('round-summary');
+  const showSummary = state.comparisons > 0 && queue.length > 0 && (state.comparisons % 6 === 0 || !state.matchup);
+  summary.hidden = !showSummary;
+  if (showSummary) {
+    element('round-progress').textContent = `${state.comparisons} ${state.comparisons === 1 ? 'choice' : 'choices'} made`;
+    element('round-leaders').replaceChildren(...queue.slice(0, 3).map(book => make('li', '', book.title)));
+  }
   element('nav-count').textContent = String(queue.length);
   element('queue-count').textContent = `${queue.length} ${queue.length === 1 ? 'book' : 'books'}`;
   const progress = element('progress');
@@ -294,7 +301,7 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
   controls();
 }
 
-async function json(path: string, payload?: object) {
+async function json<T = State>(path: string, payload?: object) {
   const response = await fetch(path, payload ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {});
   const result = await response.json();
   if (!response.ok) {
@@ -302,7 +309,7 @@ async function json(path: string, payload?: object) {
     if (response.status === 409 && result.state) render(result.state);
     throw new Error(result.error ?? 'Something went wrong.');
   }
-  return result as State;
+  return result as T;
 }
 
 function showActionFeedback(payload: ActionPayload): Promise<void> {
@@ -313,7 +320,7 @@ function showActionFeedback(payload: ActionPayload): Promise<void> {
     hint.textContent = 'Selected';
     matchup.classList.add('voting');
     matchup.querySelector<HTMLElement>(`.book-choice[data-book-id="${payload.winner}"]`)?.classList.add('chosen');
-    duration = 410;
+    duration = 200;
   } else if (payload.type === 'skip') {
     hint.textContent = 'Skipping matchup…';
     duration = 0;
@@ -368,6 +375,198 @@ element<HTMLFormElement>('move-form').addEventListener('submit', event => {
   }
 });
 
+const setupView = element('setup');
+const connectForm = element<HTMLFormElement>('setup-connect');
+const librariesForm = element<HTMLFormElement>('setup-libraries');
+const setupCode = element<HTMLInputElement>('setup-code');
+const setupURL = element<HTMLInputElement>('setup-url');
+const setupKey = element<HTMLInputElement>('setup-key');
+const discoverButton = element<HTMLButtonElement>('setup-discover');
+const finishButton = element<HTMLButtonElement>('setup-finish');
+const backButton = element<HTMLButtonElement>('setup-back');
+const libraryList = element('setup-list');
+let setupTicket: string | null = null;
+let editingSettings = false;
+let currentSettings: { url: string; libraryIds: number[] } | null = null;
+const settingsCancel = element<HTMLButtonElement>('settings-cancel');
+const sameAccount = element<HTMLInputElement>('setup-same-account');
+
+function resetConnectionForm() {
+  connectForm.reset();
+  setupKey.required = !editingSettings;
+  setupURL.value = currentSettings?.url ?? '';
+  element('setup-code-label').textContent = editingSettings ? 'Cover Call settings code' : 'Cover Call setup code';
+  element('setup-code-help').textContent = editingSettings ? 'Find the settings code in the Cover Call container logs.' : 'Find the setup code in Cover Call startup logs.';
+  element('setup-key-help').textContent = editingSettings ? 'Leave blank to keep your key when the URL stays the same. Enter a read-only key for a new URL or to rotate credentials.' : 'In BookOrbit, open Settings → You → API keys. Create a dedicated read-only key with access to your chosen libraries.';
+  settingsCancel.hidden = !editingSettings;
+  element('ranking-settings').hidden = !editingSettings;
+  finishButton.textContent = editingSettings ? 'Save settings' : 'Save and import books';
+  setupStep(false);
+}
+
+function showSetup(show: boolean) {
+  setupView.hidden = !show;
+  document.querySelector<HTMLElement>('.workspace')!.hidden = show;
+  document.querySelector<HTMLElement>('.main-nav')!.hidden = show;
+  document.querySelector<HTMLElement>('.sync-row')!.hidden = show;
+}
+
+function setupMessage(error = '', status = '') {
+  element('setup-error').textContent = error;
+  element('setup-error').hidden = !error;
+  element('setup-status').textContent = status;
+}
+
+function setupStep(libraries: boolean) {
+  connectForm.hidden = libraries;
+  librariesForm.hidden = !libraries;
+  element('ranking-settings').hidden = !editingSettings || libraries;
+  element('setup-step').textContent = libraries ? 'Step 2 of 2' : 'Step 1 of 2';
+  const heading = element('setup-heading');
+  heading.textContent = libraries ? 'Choose your ' : editingSettings ? 'Connection ' : 'Connect to ';
+  heading.append(make('span', '', libraries ? 'libraries' : editingSettings ? 'settings' : 'BookOrbit'));
+  element('setup-intro').textContent = libraries ? 'Select the libraries you want in your reading queue.' : editingSettings ? 'Test your BookOrbit connection before saving changes.' : 'Connect Cover Call to your library to start ranking your unstarted books.';
+  if (!libraries) {
+    setupTicket = null;
+    libraryList.replaceChildren();
+  }
+  setupMessage();
+}
+
+connectForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (discoverButton.disabled) return;
+  discoverButton.disabled = true;
+  setupMessage('', 'Connecting to BookOrbit…');
+  const payload = { code: setupCode.value.trim(), url: setupURL.value.trim(), key: setupKey.value, sameAccount: sameAccount.checked };
+  setupKey.value = '';
+  try {
+    const result = await json<{ ticket: string; libraries: { id: number; name: string }[] }>(editingSettings ? '/api/settings/discover' : '/api/setup/discover', payload);
+    setupTicket = result.ticket;
+    for (const library of result.libraries) {
+      const label = make('label', 'setup-option');
+      const checkbox = make('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = String(library.id);
+      checkbox.checked = !editingSettings || !!currentSettings?.libraryIds.includes(library.id);
+      label.append(checkbox, make('span', '', library.name));
+      libraryList.append(label);
+    }
+    finishButton.disabled = !libraryList.querySelector('input:checked');
+    setupStep(true);
+    setupMessage('', `Connection successful. Found ${result.libraries.length} ${result.libraries.length === 1 ? 'library' : 'libraries'}.`);
+    libraryList.querySelector('input')?.focus();
+  } catch (error) {
+    setupMessage(error instanceof Error ? error.message : 'Could not connect. Try again.');
+  } finally { discoverButton.disabled = false; }
+});
+
+libraryList.addEventListener('change', () => {
+  finishButton.disabled = !libraryList.querySelector('input:checked');
+});
+backButton.addEventListener('click', () => {
+  setupStep(false);
+  setupKey.focus();
+});
+librariesForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!setupTicket || finishButton.disabled) return;
+  const libraryIds = [...libraryList.querySelectorAll<HTMLInputElement>('input:checked')].map(input => Number(input.value));
+  finishButton.disabled = backButton.disabled = true;
+  const checkboxes = libraryList.querySelectorAll<HTMLInputElement>('input');
+  checkboxes.forEach(input => { input.disabled = true; });
+  setupMessage('', 'Validating library access and importing your books…');
+  try {
+    const next = await json(editingSettings ? '/api/settings/finish' : '/api/setup/finish', { ticket: setupTicket, libraryIds });
+    setupTicket = null;
+    editingSettings = false;
+    currentSettings = null;
+    resetConnectionForm();
+    libraryList.replaceChildren();
+    showSetup(false);
+    render(next, await prepareChoices(next));
+    await finishEntrance();
+  } catch (error) {
+    setupMessage(error instanceof Error ? error.message : 'Could not finish setup. Try again.');
+  } finally {
+    finishButton.disabled = backButton.disabled = false;
+    checkboxes.forEach(input => { input.disabled = false; });
+  }
+});
+
+element('settings-tab').addEventListener('click', async () => {
+  if (sessionScope) { location.assign('/account'); return; }
+  if (!state || busy || refreshing) return;
+  try {
+    currentSettings = await json('/api/settings/current');
+    editingSettings = true;
+    element('setup-confirm').hidden = false;
+    element('setup-migration').hidden = true;
+    resetConnectionForm();
+    showSetup(true);
+    setupCode.focus();
+  } catch (error) { reportError(error instanceof Error ? error.message : 'Could not open settings.'); }
+});
+settingsCancel.addEventListener('click', () => {
+  if (discoverButton.disabled || backButton.disabled) return;
+  editingSettings = false;
+  currentSettings = null;
+  resetConnectionForm();
+  showSetup(false);
+});
+
+const resetDialog = element<HTMLDialogElement>('reset-dialog');
+const resetForm = element<HTMLFormElement>('reset-form');
+const resetCode = element<HTMLInputElement>('reset-code');
+const resetConfirmation = element<HTMLInputElement>('reset-confirmation');
+const resetConfirm = element<HTMLButtonElement>('confirm-reset');
+const resetCancel = element<HTMLButtonElement>('cancel-reset');
+const resetError = element('reset-error');
+let resetBusy = false;
+
+function resetControls() {
+  resetConfirm.disabled = resetBusy || !resetCode.value.trim() || resetConfirmation.value !== 'RESET';
+  resetCode.disabled = resetConfirmation.disabled = resetCancel.disabled = resetBusy;
+}
+
+element('reset-ranking').addEventListener('click', () => {
+  if (!editingSettings || !state || discoverButton.disabled || backButton.disabled) return;
+  resetForm.reset();
+  resetCode.value = setupCode.value;
+  resetError.hidden = true;
+  resetControls();
+  resetDialog.showModal();
+});
+resetCode.addEventListener('input', resetControls);
+resetConfirmation.addEventListener('input', resetControls);
+resetCancel.addEventListener('click', () => resetDialog.close());
+resetDialog.addEventListener('cancel', event => { if (resetBusy) event.preventDefault(); });
+resetDialog.addEventListener('close', () => resetForm.reset());
+resetForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!state || resetConfirm.disabled) return;
+  resetBusy = true;
+  resetControls();
+  resetError.hidden = true;
+  try {
+    const next = await json('/api/settings/reset-ranking', { code: resetCode.value.trim(), confirmation: resetConfirmation.value, revision: state.revision });
+    resetDialog.close();
+    editingSettings = false;
+    currentSettings = null;
+    resetConnectionForm();
+    showSetup(false);
+    render(next, await prepareChoices(next));
+    await finishEntrance();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  } catch (error) {
+    resetError.textContent = error instanceof Error ? error.message : 'Could not reset rankings.';
+    resetError.hidden = false;
+  } finally {
+    resetBusy = false;
+    resetControls();
+  }
+});
+
 async function open() {
   try {
     const response = await fetch('/api/session');
@@ -377,6 +576,14 @@ async function open() {
       if (!session.account || !session.connected) { location.replace('/account'); return; }
       sessionScope = session.scope;
       element('account-link').hidden = false;
+    } else {
+      const status = await json<{ configured: boolean; existingQueue: boolean }>('/api/setup/status');
+      if (!status.configured) {
+        element('setup-migration').hidden = !status.existingQueue;
+        element('setup-confirm').hidden = !status.existingQueue;
+        showSetup(true);
+        return;
+      }
     }
     const next = await json('/api/state');
     render(next, await prepareChoices(next));

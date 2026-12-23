@@ -1,11 +1,12 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { BookOrbitConfig } from './bookorbit.ts';
+import type { SavedConfig } from './config.ts';
 import { ActionError, OWNER_ACCOUNT } from './store.ts';
 
 export interface Account { id: string; username: string; role: 'admin' | 'user' }
 interface Server { id: string; name: string; url: string; disabled: number }
-export interface Connection extends BookOrbitConfig { id: string; serverId: string }
+export interface Connection extends BookOrbitConfig { id: string; serverId: string; queueSource?: string }
 const SESSION_SECONDS = 60 * 60 * 24 * 14;
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 const derive = (password: string, salt: string) => scryptSync(password, salt, 32, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 });
@@ -48,6 +49,7 @@ export class Accounts {
       );
       CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), expires INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS session_account ON sessions(account_id);`);
+    if (!this.db.prepare("SELECT name FROM pragma_table_info('orbit_connections') WHERE name='queue_source'").get()) this.db.exec('ALTER TABLE orbit_connections ADD COLUMN queue_source TEXT');
     try {
       const saved = this.db.prepare('SELECT verifier FROM account_config WHERE singleton=1').get();
       if (saved) {
@@ -64,7 +66,7 @@ export class Accounts {
   }
   close() { this.db.close(); }
   hasAccounts() { return Boolean(this.db.prepare('SELECT 1 FROM accounts LIMIT 1').get()); }
-  bootstrap(name: string, password: string, legacy?: BookOrbitConfig) {
+  bootstrap(name: string, password: string, legacy?: SavedConfig) {
     if (this.hasAccounts()) return;
     const hash = passwordHash(password);
     this.db.exec('BEGIN IMMEDIATE');
@@ -73,7 +75,7 @@ export class Accounts {
         this.db.prepare('INSERT INTO accounts(id,username,role,password) VALUES(?,?,?,?)').run(OWNER_ACCOUNT, username(name), 'admin', hash);
         if (legacy) {
           const server = this.addServer('BookOrbit', legacy.url);
-          this.saveConnection(OWNER_ACCOUNT, server.id, legacy.key, legacy.libraryIds, legacy.pageSize, OWNER_ACCOUNT);
+          this.saveConnection(OWNER_ACCOUNT, server.id, legacy.key, legacy.libraryIds, legacy.pageSize, OWNER_ACCOUNT, legacy.queueSource);
         }
       }
       this.db.exec('COMMIT');
@@ -137,10 +139,13 @@ export class Accounts {
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
-  changePassword(account: Account, current: string, password: string) {
+  verifyPassword(account: Account, current: string) {
     const row = this.db.prepare('SELECT password FROM accounts WHERE id=?').get(account.id);
     const [salt, expected] = String(row?.password).split(':');
     if (current.length > 256 || !timingSafeEqual(derive(current, salt), Buffer.from(expected, 'hex'))) throw new ActionError('The current password is incorrect.');
+  }
+  changePassword(account: Account, current: string, password: string) {
+    this.verifyPassword(account, current);
     this.resetPassword(account.id, password);
   }
   setUserDisabled(id: string, disabled: boolean) {
@@ -171,12 +176,12 @@ export class Accounts {
       .map(row => ({ id: row.id, serverId: row.serverId, libraryIds: JSON.parse(String(row.libraries)) as number[] }));
   }
   connection(accountId: string, serverId?: string): Connection | undefined {
-    const row = this.db.prepare(`SELECT c.id,c.server_id,c.secret,c.libraries,c.page_size,s.url FROM orbit_connections c
+    const row = this.db.prepare(`SELECT c.id,c.server_id,c.secret,c.libraries,c.page_size,c.queue_source,s.url FROM orbit_connections c
       JOIN accounts a ON a.id=c.account_id JOIN orbit_servers s ON s.id=c.server_id
       WHERE c.account_id=? AND s.disabled=0 AND ${serverId === undefined ? 'c.id=a.active_connection' : 'c.server_id=?'}`)
       .get(...(serverId === undefined ? [accountId] : [accountId, serverId]));
     if (!row) return;
-    return { id: String(row.id), serverId: String(row.server_id), url: String(row.url), key: this.decrypt(String(row.id), String(row.secret)), libraryIds: JSON.parse(String(row.libraries)), pageSize: Number(row.page_size) };
+    return { id: String(row.id), serverId: String(row.server_id), url: String(row.url), key: this.decrypt(String(row.id), String(row.secret)), libraryIds: JSON.parse(String(row.libraries)), pageSize: Number(row.page_size), ...(row.queue_source ? { queueSource: String(row.queue_source) } : {}) };
   }
   configureConnection(accountId: string, serverId: string, key: string, libraries: number[], pageSize: number) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -185,11 +190,11 @@ export class Accounts {
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
-  private saveConnection(accountId: string, serverId: string, key: string, libraries: number[], pageSize = 100, newId: string = randomUUID()) {
+  private saveConnection(accountId: string, serverId: string, key: string, libraries: number[], pageSize = 100, newId: string = randomUUID(), queueSource?: string) {
     const id = this.connection(accountId, serverId)?.id ?? newId;
-    this.db.prepare(`INSERT INTO orbit_connections(id,account_id,server_id,secret,libraries,page_size) VALUES(?,?,?,?,?,?)
+    this.db.prepare(`INSERT INTO orbit_connections(id,account_id,server_id,secret,libraries,page_size,queue_source) VALUES(?,?,?,?,?,?,?)
       ON CONFLICT(account_id,server_id) DO UPDATE SET secret=excluded.secret,libraries=excluded.libraries,page_size=excluded.page_size`)
-      .run(id, accountId, serverId, this.encrypt(id, key), JSON.stringify(libraries), pageSize);
+      .run(id, accountId, serverId, this.encrypt(id, key), JSON.stringify(libraries), pageSize, queueSource ?? null);
     this.db.prepare('UPDATE accounts SET active_connection=? WHERE id=?').run(id, accountId);
   }
 }

@@ -3,7 +3,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync,
 import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { loadLegacyConfig } from './config.ts';
+import { loadConfig, queueSource } from './config.ts';
 import { Accounts } from './accounts.ts';
 import { OWNER_ACCOUNT } from './store.ts';
 
@@ -38,7 +38,8 @@ try {
         const source = scoped
           ? db.prepare('SELECT source FROM settings WHERE account_id=?').get(OWNER_ACCOUNT)?.source
           : db.prepare('SELECT source FROM settings WHERE singleton=1').get()?.source;
-        if (source !== loadLegacyConfig(directory, process.env)?.url) throw new Error('Backup belongs to a different BookOrbit URL.');
+        const config = loadConfig(directory, process.env);
+        if (!config || source !== queueSource(config)) throw new Error('Backup belongs to a different BookOrbit URL.');
       }
     } finally { db.close(); }
     if (authenticated) {
