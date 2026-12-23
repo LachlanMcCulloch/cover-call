@@ -48,6 +48,11 @@
       <p id="setup-error" class="setup-error" role="alert" hidden></p>
       <p id="setup-status" class="setup-help" role="status"></p>
       <button id="settings-cancel" class="setup-back" type="button" hidden>Back to queue</button>
+      <section id="ranking-settings" class="ranking-settings" aria-labelledby="ranking-settings-heading" hidden>
+        <h2 id="ranking-settings-heading">Start over</h2>
+        <p>Clear your reading rankings and begin comparing your library again.</p>
+        <button id="reset-ranking" class="reset-ranking" type="button">Reset rankings…</button>
+      </section>
     </div>
   </main>
   <main class="workspace">
@@ -105,6 +110,19 @@
       <input id="move-rank" type="number" inputmode="numeric" min="1" required>
       <p class="dialog-note">This book will be held at its new position until you release it.</p>
       <div class="dialog-actions"><button id="cancel-move" type="button">Cancel</button><button class="primary" type="submit">Save position</button></div>
+    </form>
+  </dialog>
+  <dialog id="reset-dialog" aria-labelledby="reset-heading" aria-describedby="reset-warning">
+    <form id="reset-form" autocomplete="off">
+      <h2 id="reset-heading">Are you absolutely sure?</h2>
+      <p id="reset-warning" class="reset-warning">This permanently removes all your votes, skipped matchups, manual rankings and held positions. You will start again with your current library. This cannot be undone.</p>
+      <label for="reset-code">Cover Call settings code</label>
+      <input id="reset-code" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off">
+      <p class="dialog-note">Find the settings code in the Cover Call container logs.</p>
+      <label for="reset-confirmation">Type <strong>RESET</strong> to confirm</label>
+      <input id="reset-confirmation" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" required>
+      <p id="reset-error" class="reset-warning" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="cancel-reset" type="button">Cancel</button><button id="confirm-reset" class="danger" type="submit" disabled>Reset rankings</button></div>
     </form>
   </dialog>
 </body>

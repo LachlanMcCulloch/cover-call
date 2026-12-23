@@ -220,6 +220,25 @@ test('protected connection settings preserve history, support URL changes and su
     await close(server);
     const restore = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/maintenance.ts', 'restore'], { env, input: backup.stdout });
     assert.equal(restore.status, 0);
+    server = createApp(env);
+    url = await listen(server);
+    const resetCode = String(log.mock.calls.at(-1)!.arguments[0]).match(/Cover Call settings code: ([a-f0-9]{32})/)![1];
+    const resetPath = '/api/settings/reset-ranking';
+    const payload = { code: resetCode, confirmation: 'RESET', revision: selected.revision };
+    await api(resetPath, { ...payload, code: 'wrong' }, 403);
+    await api(resetPath, { ...payload, confirmation: 'reset' }, 400);
+    await api(resetPath, payload, 403, { Origin: 'https://foreign.invalid' });
+    await api(resetPath, { ...payload, revision: selected.revision - 1 }, 409);
+    assert.deepEqual(await api('/api/state'), selected);
+    const reset = await api(resetPath, payload);
+    assert.equal(reset.comparisons, 0);
+    assert.equal(reset.canUndo, false);
+    assert(reset.queue.every((book: { pinned: boolean }) => !book.pinned));
+    assert.deepEqual(await api('/api/settings/current'), { url: alias, libraryIds: [1] });
+    await close(server);
+    server = createApp(env);
+    url = await listen(server);
+    assert.deepEqual(await api('/api/state'), reset);
     assert(!JSON.stringify(log.mock.calls.map(call => call.arguments)).includes(MOCK_KEY));
   } finally {
     await close(server);

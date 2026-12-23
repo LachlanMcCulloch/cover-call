@@ -124,3 +124,32 @@ test('discovery rotates through unseen books and refinement avoids immediately r
     assert(store.snapshot().comparisons <= 24);
   } finally { store.close(); }
 });
+
+test('reset ranking clears all history and restores a fresh queue without changing library membership', () => {
+  const store = new Store(':memory:', 'mock');
+  try {
+    store.sync([1, 2, 3, 4, 5].map(book));
+    const initial = store.snapshot();
+    store.action(initial.revision, { type: 'vote', winner: 2 });
+    store.action(store.snapshot().revision, { type: 'skip' });
+    store.action(store.snapshot().revision, { type: 'move', id: 5, rank: 1 });
+    store.sync([1, 2, 3, 4].map(book));
+    const before = store.snapshot();
+    assert.throws(() => store.resetRanking(initial.revision), ConflictError);
+    assert.deepEqual(store.snapshot(), before);
+    const reset = store.resetRanking(before.revision);
+    assert.equal(reset.revision, before.revision + 1);
+    assert.deepEqual(reset.queue.map(book => book.id), [1, 2, 3, 4]);
+    assert(reset.queue.every(book => !book.pinned && book.comparisons === 0));
+    assert.deepEqual(reset.matchup, initial.matchup);
+    assert.equal(reset.comparisons, 0);
+    assert.equal(reset.compared, 0);
+    assert.equal(reset.canUndo, false);
+    assert.equal(reset.canRetry, false);
+    assert.equal(reset.archived, 1);
+    assert.equal(reset.lastSuccess, before.lastSuccess);
+    store.sync([1, 2, 3, 4, 5].map(book));
+    assert.deepEqual(store.snapshot().queue.map(book => book.id), [1, 2, 3, 4, 5]);
+    assert(store.snapshot().queue.every(book => !book.pinned && book.comparisons === 0));
+  } finally { store.close(); }
+});

@@ -395,6 +395,27 @@ try {
   assert.deepEqual(await browser.evaluate<string[]>('[...document.querySelectorAll("#round-leaders li")].map(li => li.textContent)'), (await state()).queue.slice(0, 3).map((book: { title: string }) => book.title));
   console.log('PASS varied matchups and periodic top-three ranking summary');
 
+  await browser.click('#settings-tab');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup").hidden'), 'settings for reset');
+  await browser.click('#reset-ranking');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#reset-dialog").open'), 'reset confirmation dialog');
+  assert(await browser.evaluate<boolean>('document.querySelector("#confirm-reset").disabled'));
+  await fill('#reset-code', settingsCode);
+  await fill('#reset-confirmation', 'WRONG');
+  assert(await browser.evaluate<boolean>('document.querySelector("#confirm-reset").disabled'));
+  await browser.click('#cancel-reset');
+  assert.equal((await state()).comparisons, milestone);
+  await browser.click('#reset-ranking');
+  await fill('#reset-code', settingsCode);
+  await fill('#reset-confirmation', 'RESET');
+  await browser.click('#confirm-reset');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#setup").hidden'), 'ranking reset completed');
+  await browser.waitQueue((await state()).queue.map((book: { id: number }) => book.id));
+  assert.equal((await state()).comparisons, 0);
+  assert.equal((await state()).canUndo, false);
+  assert(await browser.evaluate<boolean>('document.querySelector("#round-summary").hidden'));
+  console.log('PASS reset requires typed confirmation and restarts rankings');
+
   for (const event of browser.events) {
     if (event.method === 'Network.requestWillBeSent') {
       assert(event.params.request.url.startsWith(appURL), `Unexpected browser destination ${event.params.request.url}`);

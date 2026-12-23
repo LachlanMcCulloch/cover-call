@@ -232,6 +232,19 @@ export class Store {
     return original;
   }
 
+  resetRanking(revision: number) {
+    this.transaction(() => {
+      if (revision !== this.settings().revision) throw new ConflictError('The queue changed. Review it before resetting.');
+      this.db.exec(`DELETE FROM events;
+        WITH ranked AS (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rank FROM books)
+        UPDATE books SET position=ranked.rank, pinned=0 FROM ranked WHERE books.id=ranked.id;
+        UPDATE settings SET skip_round=0 WHERE singleton=1;`);
+      this.ensurePair(null);
+      this.bump();
+    });
+    return this.snapshot();
+  }
+
   action(revision: number, action: Action) {
     this.transaction(() => {
       const settings = this.settings();

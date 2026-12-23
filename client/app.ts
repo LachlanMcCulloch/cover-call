@@ -396,6 +396,7 @@ function resetConnectionForm() {
   element('setup-code-help').textContent = editingSettings ? 'Find the settings code in the Cover Call container logs.' : 'Find the setup code in Cover Call startup logs.';
   element('setup-key-help').textContent = editingSettings ? 'Leave blank to keep your key when the URL stays the same. Enter a read-only key for a new URL or to rotate credentials.' : 'In BookOrbit, open Settings → You → API keys. Create a dedicated read-only key with access to your chosen libraries.';
   settingsCancel.hidden = !editingSettings;
+  element('ranking-settings').hidden = !editingSettings;
   finishButton.textContent = editingSettings ? 'Save settings' : 'Save and import books';
   setupStep(false);
 }
@@ -416,6 +417,7 @@ function setupMessage(error = '', status = '') {
 function setupStep(libraries: boolean) {
   connectForm.hidden = libraries;
   librariesForm.hidden = !libraries;
+  element('ranking-settings').hidden = !editingSettings || libraries;
   element('setup-step').textContent = libraries ? 'Step 2 of 2' : 'Step 1 of 2';
   const heading = element('setup-heading');
   heading.textContent = libraries ? 'Choose your ' : editingSettings ? 'Connection ' : 'Connect to ';
@@ -507,6 +509,58 @@ settingsCancel.addEventListener('click', () => {
   currentSettings = null;
   resetConnectionForm();
   showSetup(false);
+});
+
+const resetDialog = element<HTMLDialogElement>('reset-dialog');
+const resetForm = element<HTMLFormElement>('reset-form');
+const resetCode = element<HTMLInputElement>('reset-code');
+const resetConfirmation = element<HTMLInputElement>('reset-confirmation');
+const resetConfirm = element<HTMLButtonElement>('confirm-reset');
+const resetCancel = element<HTMLButtonElement>('cancel-reset');
+const resetError = element('reset-error');
+let resetBusy = false;
+
+function resetControls() {
+  resetConfirm.disabled = resetBusy || !resetCode.value.trim() || resetConfirmation.value !== 'RESET';
+  resetCode.disabled = resetConfirmation.disabled = resetCancel.disabled = resetBusy;
+}
+
+element('reset-ranking').addEventListener('click', () => {
+  if (!editingSettings || !state || discoverButton.disabled || backButton.disabled) return;
+  resetForm.reset();
+  resetCode.value = setupCode.value;
+  resetError.hidden = true;
+  resetControls();
+  resetDialog.showModal();
+});
+resetCode.addEventListener('input', resetControls);
+resetConfirmation.addEventListener('input', resetControls);
+resetCancel.addEventListener('click', () => resetDialog.close());
+resetDialog.addEventListener('cancel', event => { if (resetBusy) event.preventDefault(); });
+resetDialog.addEventListener('close', () => resetForm.reset());
+resetForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!state || resetConfirm.disabled) return;
+  resetBusy = true;
+  resetControls();
+  resetError.hidden = true;
+  try {
+    const next = await json('/api/settings/reset-ranking', { code: resetCode.value.trim(), confirmation: resetConfirmation.value, revision: state.revision });
+    resetDialog.close();
+    editingSettings = false;
+    currentSettings = null;
+    resetConnectionForm();
+    showSetup(false);
+    render(next, await prepareChoices(next));
+    await finishEntrance();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  } catch (error) {
+    resetError.textContent = error instanceof Error ? error.message : 'Could not reset rankings.';
+    resetError.hidden = false;
+  } finally {
+    resetBusy = false;
+    resetControls();
+  }
 });
 
 async function open() {

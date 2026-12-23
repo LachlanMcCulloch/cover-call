@@ -206,6 +206,16 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
         if (!sameOrigin(req)) return sendJSON(res, 403, { error: 'Cross-origin requests are forbidden.' });
         return await setup(path, await body(req), res);
       }
+      if (req.method === 'POST' && path === '/api/settings/reset-ranking') {
+        if (!sameOrigin(req)) return sendJSON(res, 403, { error: 'Cross-origin requests are forbidden.' });
+        if (!active) return sendJSON(res, 409, { error: 'Complete Cover Call setup first.' });
+        const value = await body(req);
+        if (!validSecret(value.code, settingsCode)) return sendJSON(res, 403, { error: 'Invalid settings code. Check the Cover Call logs.' });
+        if (value.confirmation !== 'RESET') throw new ActionError('Type RESET to confirm your choice.');
+        if (typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision)) throw new ActionError('Missing queue revision.');
+        if (setupBusy || refreshing) return sendJSON(res, 409, { error: 'Cover Call is busy. Please wait and retry.' });
+        return sendJSON(res, 200, active.store.resetRanking(value.revision));
+      }
       if (req.method === 'POST' && (path === '/api/refresh' || path === '/api/action')) {
         if (!sameOrigin(req)) return sendJSON(res, 403, { error: 'Cross-origin requests are forbidden.' });
         if (!active) return sendJSON(res, 409, { error: 'Complete Cover Call setup first.' });
