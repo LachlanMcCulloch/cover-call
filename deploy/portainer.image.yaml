@@ -1,6 +1,6 @@
 services:
   cover-call:
-    image: cover-call:1.1.0
+    image: cover-call:1.2.0
     pull_policy: never
     init: true
     restart: unless-stopped
