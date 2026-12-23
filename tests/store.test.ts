@@ -93,3 +93,34 @@ test('undo of a comparison after sync retains added and archived records', () =>
     assert.deepEqual(ids(store), [1, 2, 3, 4]);
   } finally { store.close(); }
 });
+
+test('discovery rotates through unseen books and refinement avoids immediately repeating covers', () => {
+  const store = new Store(':memory:', 'mock');
+  try {
+    store.sync([1, 2, 3, 4, 5, 6, 7, 8].map(book));
+    const seen = new Set<number>();
+    for (let i = 0; i < 4; i++) {
+      const snap = store.snapshot();
+      assert(snap.matchup);
+      assert(snap.matchup.every(id => !seen.has(id)), 'discovery shows two fresh covers');
+      snap.matchup.forEach(id => seen.add(id));
+      store.action(snap.revision, { type: 'vote', winner: snap.matchup[1] });
+    }
+    assert.equal(seen.size, 8);
+    assert.equal(store.snapshot().compared, 8);
+    let prior = [7, 8];
+    const pairs = new Set(['1:2', '3:4', '5:6', '7:8']);
+    for (let i = 0; i < 24 && store.snapshot().matchup; i++) {
+      const snap = store.snapshot();
+      const current = snap.matchup!;
+      const key = [...current].sort((a, b) => a - b).join(':');
+      assert(!pairs.has(key), 'a voted matchup never repeats');
+      pairs.add(key);
+      if (i === 0) assert(current.every(id => !prior.includes(id)), 'refinement leaves the last discovery pair behind');
+      prior = current;
+      store.action(snap.revision, { type: 'vote', winner: current[0] });
+    }
+    assert.equal(store.snapshot().matchup, null);
+    assert(store.snapshot().comparisons <= 24);
+  } finally { store.close(); }
+});

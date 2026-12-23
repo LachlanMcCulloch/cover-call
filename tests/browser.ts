@@ -279,6 +279,7 @@ try {
   const voteTransitions = await browser.transitions();
   assert(voteTransitions.some(transition => transition.phase === 'voting' && transition.books.some(book => book.id === 102 && book.chosen && book.animated) && transition.books.some(book => book.id === 101 && book.stationary && !book.animated)), 'Only the selected book receives the choice animation after the click');
   const afterVote = await browser.pair();
+  assert.deepEqual(afterVote, [103, 104], 'The next discovery matchup contains two entirely new books');
   assert(voteTransitions.some(transition => transition.phase === 'dealing' && transition.outgoing.join(',') === initial.slice(0, 2).join(',') && transition.books.map(book => book.id).join(',') === afterVote.join(',')), 'Incoming pair overlaps the intact outgoing pair while transitioning');
   assert(await browser.evaluate<boolean>('!document.querySelector(".outgoing-deck")'), 'Outgoing layer is removed after animation');
   assert(voteTransitions.some(transition => transition.phase === 'dealing' && transition.books.map(book => book.id).join(',') === afterVote.join(',') && transition.books.every(book => book.ready)), 'Incoming cover images are decoded before entrance');
@@ -381,6 +382,18 @@ try {
   await browser.waitQueue(withNew.filter(id => id !== 102));
   assert.equal((await state()).comparisons, persisted.comparisons);
   console.log('PASS Settings tests and saves the connection while preserving the existing queue');
+
+  const count = (await state()).comparisons;
+  const milestone = Math.ceil((count + 1) / 6) * 6;
+  while ((await state()).comparisons < milestone && (await browser.pair()).length === 2) {
+    const previous = (await state()).comparisons;
+    await browser.click('.book-choice:first-child');
+    await until(async () => (await state()).comparisons === previous + 1, 'round vote saved');
+    await browser.idle();
+  }
+  assert(await browser.evaluate<boolean>('!document.querySelector("#round-summary").hidden'));
+  assert.deepEqual(await browser.evaluate<string[]>('[...document.querySelectorAll("#round-leaders li")].map(li => li.textContent)'), (await state()).queue.slice(0, 3).map((book: { title: string }) => book.title));
+  console.log('PASS varied matchups and periodic top-three ranking summary');
 
   for (const event of browser.events) {
     if (event.method === 'Network.requestWillBeSent') {

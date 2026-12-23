@@ -250,6 +250,13 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
   const pairChanged = previousPair !== pairContent(state);
   resetTransition();
   const { queue } = state;
+  const summary = element('round-summary');
+  const showSummary = state.comparisons > 0 && queue.length > 0 && (state.comparisons % 6 === 0 || !state.matchup);
+  summary.hidden = !showSummary;
+  if (showSummary) {
+    element('round-progress').textContent = `${state.comparisons} ${state.comparisons === 1 ? 'choice' : 'choices'} made`;
+    element('round-leaders').replaceChildren(...queue.slice(0, 3).map(book => make('li', '', book.title)));
+  }
   element('nav-count').textContent = String(queue.length);
   element('queue-count').textContent = `${queue.length} ${queue.length === 1 ? 'book' : 'books'}`;
   const progress = element('progress');

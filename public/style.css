@@ -99,6 +99,12 @@ h1 span { color: #c3bfff; }
 .empty strong { display: block; font-size: 22px; font-weight: 650; letter-spacing: -.6px; color: var(--text); margin-bottom: 7px; }
 .empty button { color: var(--accent); margin: 16px auto 0; }
 .action-error { color: #f0a7a3; margin: 12px 0 0; font-size: 13px; text-align: center; }
+.round-summary { margin-top: 18px; padding: 16px 18px; border: 1px solid #49465e; border-radius: 10px; background: #242330; }
+.round-progress { margin: 0 0 6px; color: var(--accent); font-size: 12px; font-weight: 650; }
+.round-summary h2 { margin: 0 0 12px; }
+.round-summary ol { margin: 0; padding-left: 22px; display: grid; gap: 8px; font-size: 13px; }
+.round-summary li { padding-left: 4px; overflow-wrap: anywhere; }
+.round-summary li::marker { color: var(--accent); font-weight: 650; }
 .queue-section { min-width: 0; border-top: 1px solid var(--line); padding-top: 15px; }
 .queue-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 13px; }
 h2 { font-size: 19px; margin: 0; font-weight: 650; letter-spacing: -.6px; }
