@@ -1,13 +1,18 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BookOrbit, BookOrbitError, readBookOrbitConfig } from './bookorbit.ts';
-import { Store, ActionError, ConflictError, type Action } from './store.ts';
+import { BookOrbit, BookOrbitError } from './bookorbit.ts';
+import { loadLegacyConfig } from './config.ts';
+import { Accounts, sessionCookie, type Connection } from './accounts.ts';
+import { Store, ActionError, ConflictError, OWNER_ACCOUNT, type Action } from './store.ts';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/account', ['account.html', 'text/html; charset=utf-8']],
+  ['/account.js', ['account.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
@@ -68,31 +73,72 @@ function parseAction(value: Record<string, unknown>): Action {
   }
 }
 
+function textField(value: Record<string, unknown>, key: string): string {
+  if (typeof value[key] !== 'string') throw new ActionError(`Missing ${key}.`);
+  return value[key];
+}
+
+function existingDatabase(path: string) {
+  if (!existsSync(path)) return { accounts: false, initialized: false, queue: false };
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const table = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+    const accounts = table('accounts');
+    return { accounts, initialized: accounts && Boolean(db.prepare('SELECT 1 FROM accounts LIMIT 1').get()), queue: table('settings') };
+  } finally { db.close(); }
+}
+
 export function createApp(env: NodeJS.ProcessEnv = process.env) {
-  const config = readBookOrbitConfig(env);
-  const orbit = new BookOrbit(config);
   const dataDir = env.DATA_DIR ?? 'data';
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  const store = new Store(join(dataDir, 'cover-call.sqlite'), config.url);
-  const hosts = new Set((env.APP_ALLOWED_HOSTS ?? 'localhost,127.0.0.1,[::1]').split(',').map(h => h.trim().toLowerCase()));
-  let refreshing: Promise<void> | null = null;
-  function refresh(): Promise<void> {
-    if (!refreshing) {
-      refreshing = (async () => {
-        try { store.sync(await orbit.books()); }
-        catch (error) {
-          const reason = error instanceof BookOrbitError ? error.message : 'Unexpected refresh error.';
-          console.error(JSON.stringify({
-            event: 'bookorbit_refresh_failed',
-            host: new URL(orbit.config.url).host,
-            reason,
-          }));
-          store.failedRefresh(error instanceof BookOrbitError ? error.message : 'Could not complete the refresh.');
-        }
-      })().finally(() => { refreshing = null; });
+  const dbPath = join(dataDir, 'cover-call.sqlite');
+  const existing = existingDatabase(dbPath);
+  const enabled = existing.accounts || Boolean(env.COVER_CALL_ADMIN_PASSWORD || env.COVER_CALL_SECRET);
+  if (enabled && !existing.initialized && !env.COVER_CALL_ADMIN_PASSWORD) throw new Error('Set COVER_CALL_ADMIN_PASSWORD to create the initial administrator.');
+  const legacy = existing.initialized ? undefined : loadLegacyConfig(dataDir, env);
+  if ((!enabled || existing.queue && !existing.initialized) && !legacy) throw new Error('Set BOOKORBIT_URL, BOOKORBIT_API_KEY and BOOKORBIT_LIBRARY_IDS to retain the existing queue.');
+  const accounts = enabled ? new Accounts(dbPath, env.COVER_CALL_SECRET ?? '') : undefined;
+  const stores = new Map<string, Store>();
+  try {
+    if (legacy) stores.set(OWNER_ACCOUNT, new Store(dbPath, legacy.url));
+    if (accounts && !accounts.hasAccounts()) {
+      accounts.bootstrap(env.COVER_CALL_ADMIN_USERNAME ?? 'admin', env.COVER_CALL_ADMIN_PASSWORD!, legacy);
     }
-    return refreshing;
+  } catch (error) {
+    accounts?.close();
+    for (const store of stores.values()) store.close();
+    throw error;
   }
+  const hosts = new Set((env.APP_ALLOWED_HOSTS ?? 'localhost,127.0.0.1,[::1]').split(',').map(h => h.trim().toLowerCase()));
+  const refreshing = new Map<string, Promise<void>>();
+  function storeFor(connection: Connection) {
+    let store = stores.get(connection.id);
+    if (!store) {
+      store = new Store(dbPath, connection.url, connection.id);
+      stores.set(connection.id, store);
+    }
+    return store;
+  }
+  function refresh(store: Store, orbit: BookOrbit): Promise<void> {
+    const pending = refreshing.get(store.accountId);
+    if (pending) return pending;
+    const work = (async () => {
+      try { store.sync(await orbit.books()); }
+      catch (error) {
+        const reason = error instanceof BookOrbitError ? error.message : 'Unexpected refresh error.';
+        console.error(JSON.stringify({ event: 'bookorbit_refresh_failed', host: new URL(orbit.config.url).host, reason }));
+        store.failedRefresh(error instanceof BookOrbitError ? error.message : 'Could not complete the refresh.');
+      }
+    })().finally(() => { refreshing.delete(store.accountId); });
+    refreshing.set(store.accountId, work);
+    return work;
+  }
+  const snapshot = (store: Store) => {
+    const state = store.snapshot();
+    if (!accounts) return state;
+    return { ...state, scope: store.accountId, queue: state.queue.map(book => ({ ...book, cover: book.cover ? `${book.cover}&scope=${encodeURIComponent(store.accountId)}` : null })) };
+  };
+  const secure = env.COVER_CALL_SECURE_COOKIE === 'true';
 
   const server = createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -100,23 +146,14 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    let queueStore: Store | undefined;
     try {
       if (!hosts.has(hostName(req.headers.host ?? '') ?? '')) return sendJSON(res, 403, { error: 'This host is not allowed.' });
       if (!req.url?.startsWith('/') || req.url.startsWith('//')) return sendJSON(res, 400, { error: 'Invalid request.' });
-      const path = new URL(req.url, 'http://local').pathname;
+      const url = new URL(req.url, 'http://local');
+      const path = url.pathname;
       if (req.method === 'GET') {
         if (path === '/health') return sendJSON(res, 200, { ok: true });
-        if (path === '/api/state') return sendJSON(res, 200, store.snapshot());
-        const cover = /^\/api\/cover\/([1-9]\d*)$/.exec(path);
-        if (cover) {
-          const id = Number(cover[1]);
-          if (!Number.isSafeInteger(id) || !store.cover(id)) return sendJSON(res, 404, { error: 'Cover unavailable.' });
-          const image = await orbit.cover(id);
-          if (!image) return sendJSON(res, 404, { error: 'Cover unavailable.' });
-          res.writeHead(200, { 'Content-Type': image.type, 'Cache-Control': 'private, max-age=3600', 'Content-Length': image.data.length });
-          res.end(image.data);
-          return;
-        }
         const asset = assets.get(path);
         if (asset) {
           const [file, type] = asset;
@@ -126,19 +163,110 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           return;
         }
       }
+      if (req.method === 'POST' && !sameOrigin(req)) return sendJSON(res, 403, { error: 'Cross-origin requests are forbidden.' });
+      const value = req.method === 'POST' && path.startsWith('/api/') ? await body(req) : {};
+      const token = req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith('cover_call_session='))?.slice('cover_call_session='.length) ?? '';
+      const account = accounts?.session(token);
+      if (path === '/api/session' && req.method === 'GET') {
+        const connection = account && accounts?.connection(account.id);
+        return sendJSON(res, 200, { enabled, account: account ?? null, connected: Boolean(connection), scope: connection?.id ?? null });
+      }
+      if (accounts) {
+        if (path === '/api/login' && req.method === 'POST') {
+          const session = accounts.login(textField(value, 'username'), textField(value, 'password'), req.socket.remoteAddress ?? 'unknown');
+          if (!session) return sendJSON(res, 401, { error: 'Incorrect username or password.' });
+          if (token) accounts.logout(token);
+          res.setHeader('Set-Cookie', sessionCookie(session, secure));
+          return sendJSON(res, 200, { ok: true });
+        }
+        if (!account) return sendJSON(res, 401, { error: 'Sign in to Cover Call.' });
+        if (path === '/api/logout' && req.method === 'POST') {
+          accounts.logout(token);
+          res.setHeader('Set-Cookie', sessionCookie('', secure, true));
+          return sendJSON(res, 200, { ok: true });
+        }
+        if (path === '/api/account' && req.method === 'GET') {
+          const connection = accounts.connection(account.id);
+          return sendJSON(res, 200, { account, servers: accounts.servers(), connections: accounts.savedConnections(account.id), activeServer: connection?.serverId ?? null });
+        }
+        if (path === '/api/account/password' && req.method === 'POST') {
+          accounts.changePassword(account, textField(value, 'current'), textField(value, 'password'));
+          res.setHeader('Set-Cookie', sessionCookie('', secure, true));
+          return sendJSON(res, 200, { ok: true });
+        }
+        if (path.startsWith('/api/admin/')) {
+          if (account.role !== 'admin') return sendJSON(res, 403, { error: 'Administrator access required.' });
+          if (path === '/api/admin/users' && req.method === 'GET') return sendJSON(res, 200, { users: accounts.users() });
+          if (path === '/api/admin/servers' && req.method === 'GET') return sendJSON(res, 200, { servers: accounts.servers(true) });
+          if (req.method === 'POST') {
+            if (path === '/api/admin/users') accounts.createUser(textField(value, 'username'), textField(value, 'password'), value.role);
+            else if (path === '/api/admin/servers') accounts.addServer(textField(value, 'name'), textField(value, 'url'));
+            else if (path === '/api/admin/server-status' || path === '/api/admin/user-status') {
+              const id = textField(value, 'id');
+              if (typeof value.disabled !== 'boolean') throw new ActionError('Missing account or server status.');
+              if (id === account.id) throw new ActionError('You cannot disable your own account.');
+              if (path.endsWith('user-status')) accounts.setUserDisabled(id, value.disabled);
+              else accounts.setServerDisabled(id, value.disabled);
+            } else if (path === '/api/admin/password') {
+              const id = textField(value, 'id');
+              if (id === account.id) throw new ActionError('Use your account password settings.');
+              accounts.resetPassword(id, textField(value, 'password'));
+            } else return sendJSON(res, 404, { error: 'Not found.' });
+            return sendJSON(res, 200, { ok: true });
+          }
+        }
+        if (req.method === 'POST' && (path === '/api/account/libraries' || path === '/api/account/connection')) {
+          const serverId = textField(value, 'serverId');
+          const selected = accounts.server(serverId);
+          if (!selected) throw new ActionError('Choose an available BookOrbit server.');
+          const previous = accounts.connection(account.id, serverId);
+          const key = textField(value, 'key').trim() || previous?.key;
+          if (!key || /[\r\n]/.test(key)) throw new ActionError('Enter your BookOrbit API key.');
+          const orbit = new BookOrbit({ url: selected.url, key, libraryIds: [], pageSize: previous?.pageSize ?? 100 });
+          const libraries = await orbit.libraries();
+          if (!accounts.session(token) || !accounts.server(serverId)) return sendJSON(res, 403, { error: 'Your account or server access changed.' });
+          if (path.endsWith('/libraries')) return sendJSON(res, 200, { libraries });
+          if (!Array.isArray(value.libraryIds) || !value.libraryIds.length || !value.libraryIds.every(id => typeof id === 'number' && libraries.some(library => library.id === id))) throw new ActionError('Select at least one available library.');
+          const current = accounts.connection(account.id, serverId);
+          if (current && refreshing.has(current.id)) return sendJSON(res, 409, { error: 'Wait until the current refresh finishes and try again.' });
+          accounts.configureConnection(account.id, serverId, key, [...new Set(value.libraryIds as number[])], orbit.config.pageSize);
+          return sendJSON(res, 200, { ok: true });
+        }
+      }
+      const connection = accounts && account ? accounts.connection(account.id) : legacy ? { ...legacy, id: OWNER_ACCOUNT, serverId: OWNER_ACCOUNT } : undefined;
+      if (!connection) return sendJSON(res, 409, { error: 'Connect your BookOrbit account first.' });
+      const store = queueStore = storeFor(connection);
+      const orbit = new BookOrbit(connection);
+      if (req.method === 'GET') {
+        if (path === '/api/state') return sendJSON(res, 200, snapshot(store));
+        const cover = /^\/api\/cover\/([1-9]\d*)$/.exec(path);
+        if (cover) {
+          const id = Number(cover[1]);
+          if (!Number.isSafeInteger(id) || !store.cover(id) || (accounts && url.searchParams.get('scope') !== connection.id)) return sendJSON(res, 404, { error: 'Cover unavailable.' });
+          const image = await orbit.cover(id);
+          if (accounts && (!accounts.session(token) || accounts.connection(account!.id)?.id !== connection.id)) return sendJSON(res, 403, { error: 'Your account or server access changed.' });
+          if (!image) return sendJSON(res, 404, { error: 'Cover unavailable.' });
+          res.writeHead(200, { 'Content-Type': image.type, 'Cache-Control': accounts ? 'no-store' : 'private, max-age=3600', 'Content-Length': image.data.length });
+          res.end(image.data);
+          return;
+        }
+      }
       if (req.method === 'POST' && (path === '/api/refresh' || path === '/api/action')) {
-        if (!sameOrigin(req)) return sendJSON(res, 403, { error: 'Cross-origin requests are forbidden.' });
-        const value = await body(req);
+        const latest = accounts ? accounts.connection(account!.id) : connection;
+        if (!latest || (accounts && (value.scope !== connection.id || latest.id !== connection.id || !accounts.session(token)))) return sendJSON(res, 409, { error: 'Your account or connection changed. Reload Cover Call.' });
         if (path === '/api/refresh') {
-          await refresh();
-          return sendJSON(res, 200, store.snapshot());
+          await refresh(store, new BookOrbit(latest));
+          if (accounts && (!accounts.session(token) || accounts.connection(account!.id)?.id !== connection.id)) return sendJSON(res, 409, { error: 'Your account or connection changed. Reload Cover Call.' });
+          return sendJSON(res, 200, snapshot(store));
         }
         if (typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision)) throw new ActionError('Missing queue revision.');
-        return sendJSON(res, 200, store.action(value.revision, parseAction(value)));
+        store.action(value.revision, parseAction(value));
+        return sendJSON(res, 200, snapshot(store));
       }
       return sendJSON(res, 404, { error: 'Not found.' });
     } catch (error) {
-      if (error instanceof ConflictError) return sendJSON(res, 409, { error: error.message, state: store.snapshot() });
+      if (error instanceof ConflictError && queueStore) return sendJSON(res, 409, { error: error.message, state: snapshot(queueStore) });
+      if (error instanceof BookOrbitError) return sendJSON(res, 400, { error: error.message });
       if (error instanceof ActionError) return sendJSON(res, 400, { error: error.message });
       // Upstream errors and request headers are intentionally never logged or returned verbatim.
       console.error('Request failed.');
@@ -148,7 +276,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
-  server.once('close', () => store.close());
+  server.once('close', () => { for (const store of stores.values()) store.close(); accounts?.close(); });
   return server;
 }
 
@@ -164,7 +292,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       process.once(signal, () => { server.close(); server.closeIdleConnections(); });
     }
   } catch (error) {
-    console.error(error instanceof Error && /^(Set BOOKORBIT|BOOKORBIT_|This database|PORT)/.test(error.message) ? error.message : 'Cover Call could not start. Check the configuration and data directory.');
+    console.error(error instanceof Error && /^(Set (BOOKORBIT|COVER_CALL)|BOOKORBIT_|This database|Could not read saved BookOrbit|PORT)/.test(error.message) ? error.message : 'Cover Call could not start. Check the configuration and data directory.');
     process.exitCode = 1;
   }
 }

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#17191e">
+  <title>Cover Call · Account</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/account.js"></script>
+</head>
+<body>
+  <header class="site-header"><div class="header-inner">
+    <a class="wordmark" href="/" aria-label="Cover Call home"><span class="mark" aria-hidden="true"><i></i><i></i></span>Cover Call</a>
+    <button id="logout" class="account-button" type="button" hidden>Sign out</button>
+  </div></header>
+  <main class="account-workspace">
+    <p id="account-message" class="notice" role="status" hidden></p>
+    <section class="account-panel" id="login-panel" hidden>
+      <h1>Sign in</h1>
+      <p>Use the Cover Call account created by your administrator.</p>
+      <form id="login-form" class="account-form">
+        <label>Username<input name="username" autocomplete="username" required maxlength="64"></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+        <button class="primary" type="submit">Sign in</button>
+      </form>
+    </section>
+    <div id="settings-panel" hidden>
+      <div class="account-heading"><div><h1>Account</h1><p id="account-identity"></p></div><a id="queue-link" class="account-button" href="/" hidden>Reading queue →</a></div>
+      <section class="account-panel">
+        <h2>BookOrbit connection</h2>
+        <p>Connect your own BookOrbit account to import your unstarted books and reading progress.</p>
+        <p id="no-servers" class="notice" hidden>Ask your Cover Call administrator to add a BookOrbit server.</p>
+        <form id="connection-form" class="account-form" hidden>
+          <label>BookOrbit server<select id="orbit-server" name="serverId" required></select></label>
+          <a id="orbit-link" target="_blank" rel="noopener noreferrer">Open BookOrbit ↗</a>
+          <details class="account-instructions" open>
+            <summary>How to create your API key</summary>
+            <ol>
+              <li>Sign in to BookOrbit with your own reading account.</li>
+              <li>Open <strong>Settings → You → API keys</strong> and create a key named Cover Call. Ask your BookOrbit administrator to enable API keys if necessary.</li>
+              <li>Choose <strong>Read only</strong> and select the libraries you want to import. Leave extra permissions disabled.</li>
+              <li>Copy the key, paste it below, then load your libraries.</li>
+            </ol>
+          </details>
+          <label>API key<input id="orbit-key" name="key" type="password" autocomplete="off" spellcheck="false" maxlength="4096"></label>
+          <p id="key-help" class="field-note"></p>
+          <button id="load-libraries" type="button">Load libraries</button>
+          <fieldset id="library-options" hidden><legend>Libraries to import</legend><div id="library-list" class="library-list"></div></fieldset>
+          <button id="save-connection" class="primary" type="submit" disabled>Save connection</button>
+        </form>
+      </section>
+      <section class="account-panel" id="admin-panel" hidden>
+        <h2>Administration</h2>
+        <div class="admin-section">
+          <h3>BookOrbit servers</h3><ul id="server-list" class="account-list"></ul>
+          <form id="server-form" class="account-form">
+            <label>Server name<input name="name" required maxlength="100" placeholder="Home library"></label>
+            <label>Server URL<input name="url" type="url" required placeholder="https://books.example.com"></label>
+            <button type="submit">Add server</button>
+          </form>
+        </div>
+        <div class="admin-section">
+          <h3>Cover Call users</h3><ul id="user-list" class="account-list"></ul>
+          <form id="user-form" class="account-form">
+            <label>Username<input name="username" required maxlength="64" autocomplete="off"></label>
+            <label>Initial password<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+            <label>Role<select name="role"><option value="user">Reader</option><option value="admin">Administrator</option></select></label>
+            <button type="submit">Create account</button>
+            <p class="field-note">Share the initial password privately. The reader can change it in their account settings.</p>
+          </form>
+          <form id="reset-form" class="account-form" hidden>
+            <h3>Reset a user's password</h3>
+            <label>User<select id="reset-user" name="id" required></select></label>
+            <label>New password<input type="password" name="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+            <button type="submit">Reset password</button>
+          </form>
+        </div>
+      </section>
+      <section class="account-panel">
+        <h2>Change password</h2>
+        <form id="password-form" class="account-form">
+          <label>Current password<input name="current" type="password" required autocomplete="current-password" maxlength="256"></label>
+          <label>New password<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+          <button type="submit">Change password</button>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

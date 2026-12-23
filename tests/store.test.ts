@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Store, ConflictError } from '../src/store.ts';
 import type { Book } from '../src/bookorbit.ts';
 
@@ -92,4 +93,80 @@ test('undo of a comparison after sync retains added and archived records', () =>
     store.sync([book(1), book(2), book(3), book(4)]);
     assert.deepEqual(ids(store), [1, 2, 3, 4]);
   } finally { store.close(); }
+});
+
+test('accounts sharing a database have independent books, revisions and history', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cover-call-accounts-'));
+  const path = join(dir, 'queue.sqlite');
+  const owner = new Store(path, 'mock');
+  const reader = new Store(path, 'mock', 'reader');
+  try {
+    owner.sync([book(1), book(2), { ...book(3), hasCover: true }]);
+    reader.sync([book(1), { ...book(2), title: 'Reader edition', hasCover: true }, book(4)]);
+    const readerStart = reader.snapshot();
+    owner.action(owner.snapshot().revision, { type: 'vote', winner: 2 });
+    owner.action(owner.snapshot().revision, { type: 'move', id: 3, rank: 1 });
+    owner.failedRefresh('Owner connection unavailable');
+    assert.deepEqual(reader.snapshot(), readerStart);
+    assert.equal(reader.cover(3), undefined);
+    assert.equal(owner.cover(2), undefined);
+    const ownerStart = owner.snapshot();
+    reader.action(readerStart.revision, { type: 'skip' });
+    reader.action(reader.snapshot().revision, { type: 'undo' });
+    reader.sync([book(1)]);
+    assert.equal(reader.snapshot().archived, 2);
+    assert.deepEqual(owner.snapshot(), ownerStart);
+    reader.close();
+    const reopened = new Store(path, 'mock', 'reader');
+    try {
+      assert.deepEqual(ids(reopened), [1]);
+      assert.equal(reopened.snapshot().archived, 2);
+    } finally { reopened.close(); }
+    assert.throws(() => new Store(path, 'another-source', 'reader'), /different BookOrbit URL/);
+  } finally {
+    if (reader.db.isOpen) reader.close();
+    owner.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the legacy single-user schema migrates its ranking and undo history to the owner', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cover-call-migrate-'));
+  const path = join(dir, 'queue.sqlite');
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`CREATE TABLE books (
+    id INTEGER PRIMARY KEY, library_id INTEGER NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
+    has_cover INTEGER NOT NULL, cover_version TEXT NOT NULL, position INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1, pinned INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX book_order ON books(active, position);
+  CREATE TABLE settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1), source TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+    left_id INTEGER, right_id INTEGER, last_success TEXT, last_error TEXT, skip_round INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE events (
+    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, left_id INTEGER, right_id INTEGER, winner INTEGER,
+    prior_order TEXT NOT NULL DEFAULT '[]', pin_id INTEGER, prior_pin INTEGER, skip_round INTEGER NOT NULL,
+    undone INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  INSERT INTO settings VALUES(1,'mock',5,NULL,NULL,'2026-01-01',NULL,0);
+  INSERT INTO books VALUES(1,1,'Book 1','Author',0,'1',2,1,0),(2,1,'Book 2','Author',0,'1',1,1,0);
+  INSERT INTO events(id,kind,left_id,right_id,winner,prior_order,skip_round) VALUES(1,'vote',1,2,2,'[1,2]',0);`);
+  legacy.close();
+  try {
+    assert.throws(() => new Store(path, 'wrong-source'), /different BookOrbit URL/);
+    const owner = new Store(path, 'mock');
+    try {
+      assert.deepEqual(ids(owner), [2, 1]);
+      assert.equal(owner.snapshot().revision, 5);
+      assert.equal(owner.snapshot().comparisons, 1);
+      assert.equal(owner.snapshot().lastSuccess, '2026-01-01');
+      owner.action(5, { type: 'undo' });
+      assert.deepEqual(ids(owner), [1, 2]);
+      assert.equal(owner.snapshot().comparisons, 0);
+    } finally { owner.close(); }
+    const reopened = new Store(path, 'mock');
+    try { assert.deepEqual(ids(reopened), [1, 2]); }
+    finally { reopened.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

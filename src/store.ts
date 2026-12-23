@@ -42,31 +42,63 @@ function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set
   return null;
 }
 
+export const OWNER_ACCOUNT = 'owner';
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS settings (
+    account_id TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+    left_id INTEGER, right_id INTEGER, last_success TEXT, last_error TEXT, skip_round INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS books (
+    account_id TEXT NOT NULL REFERENCES settings(account_id), id INTEGER NOT NULL,
+    library_id INTEGER NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
+    has_cover INTEGER NOT NULL, cover_version TEXT NOT NULL, position INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1, pinned INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, id)
+  );
+  CREATE INDEX IF NOT EXISTS book_order ON books(account_id, active, position);
+  CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY, account_id TEXT NOT NULL REFERENCES settings(account_id),
+    kind TEXT NOT NULL, left_id INTEGER, right_id INTEGER, winner INTEGER,
+    prior_order TEXT NOT NULL DEFAULT '[]', pin_id INTEGER, prior_pin INTEGER, skip_round INTEGER NOT NULL,
+    undone INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS event_history ON events(account_id, undone, id);`;
+
 export class Store {
   readonly db: DatabaseSync;
-  constructor(path: string, source: string) {
+  readonly accountId: string;
+  constructor(path: string, source: string, accountId = OWNER_ACCOUNT) {
+    if (!accountId.trim()) throw new Error('A queue account ID is required.');
+    this.accountId = accountId;
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;
-      CREATE TABLE IF NOT EXISTS books (
-        id INTEGER PRIMARY KEY, library_id INTEGER NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
-        has_cover INTEGER NOT NULL, cover_version TEXT NOT NULL, position INTEGER NOT NULL,
-        active INTEGER NOT NULL DEFAULT 1, pinned INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE INDEX IF NOT EXISTS book_order ON books(active, position);
-      CREATE TABLE IF NOT EXISTS settings (
-        singleton INTEGER PRIMARY KEY CHECK(singleton = 1), source TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
-        left_id INTEGER, right_id INTEGER, last_success TEXT, last_error TEXT, skip_round INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE TABLE IF NOT EXISTS events (
-        id INTEGER PRIMARY KEY, kind TEXT NOT NULL, left_id INTEGER, right_id INTEGER, winner INTEGER,
-        prior_order TEXT NOT NULL DEFAULT '[]', pin_id INTEGER, prior_pin INTEGER, skip_round INTEGER NOT NULL,
-        undone INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );`);
-    this.db.prepare('INSERT OR IGNORE INTO settings(singleton, source) VALUES (1, ?)').run(source);
-    const saved = this.db.prepare('SELECT source FROM settings WHERE singleton=1').get();
-    if (saved?.source !== source) {
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+      this.transaction(() => {
+        const legacy = this.db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name = 'singleton'").get();
+        if (legacy) {
+          this.db.exec(`ALTER TABLE settings RENAME TO legacy_settings;
+            ALTER TABLE books RENAME TO legacy_books;
+            ALTER TABLE events RENAME TO legacy_events;
+            DROP INDEX IF EXISTS book_order;`);
+        }
+        this.db.exec(schema);
+        if (legacy) {
+          this.db.prepare(`INSERT INTO settings(account_id, source, revision, left_id, right_id, last_success, last_error, skip_round)
+            SELECT ?, source, revision, left_id, right_id, last_success, last_error, skip_round FROM legacy_settings`).run(OWNER_ACCOUNT);
+          this.db.prepare(`INSERT INTO books(account_id, id, library_id, title, author, has_cover, cover_version, position, active, pinned)
+            SELECT ?, id, library_id, title, author, has_cover, cover_version, position, active, pinned FROM legacy_books`).run(OWNER_ACCOUNT);
+          this.db.prepare(`INSERT INTO events(id, account_id, kind, left_id, right_id, winner, prior_order, pin_id, prior_pin, skip_round, undone, created_at)
+            SELECT id, ?, kind, left_id, right_id, winner, prior_order, pin_id, prior_pin, skip_round, undone, created_at FROM legacy_events`).run(OWNER_ACCOUNT);
+          this.db.exec('DROP TABLE legacy_events; DROP TABLE legacy_books; DROP TABLE legacy_settings;');
+        }
+        this.db.prepare('INSERT OR IGNORE INTO settings(account_id, source) VALUES (?, ?)').run(accountId, source);
+        const saved = this.db.prepare('SELECT source FROM settings WHERE account_id=?').get(accountId);
+        if (saved?.source !== source) throw new Error('This database belongs to a different BookOrbit URL. Use the original URL or a separate data directory.');
+      });
+    } catch (error) {
       this.db.close();
-      throw new Error('This database belongs to a different BookOrbit URL. Use the original URL or a separate data directory.');
+      throw error;
     }
   }
 
@@ -79,19 +111,19 @@ export class Store {
   }
 
   private settings(): Settings {
-    return this.db.prepare('SELECT * FROM settings WHERE singleton=1').get() as unknown as Settings;
+    return this.db.prepare('SELECT * FROM settings WHERE account_id=?').get(this.accountId) as unknown as Settings;
   }
 
   private queue(): BookRow[] {
     return this.db.prepare(`SELECT id, library_id AS libraryId, title, author, has_cover AS hasCover,
-      cover_version AS coverVersion, position, active, pinned FROM books WHERE active=1 ORDER BY position, id`).all() as unknown as BookRow[];
+      cover_version AS coverVersion, position, active, pinned FROM books WHERE account_id=? AND active=1 ORDER BY position, id`).all(this.accountId) as unknown as BookRow[];
   }
 
   private history(round: number) {
     const counts = new Map<number, number>();
     const voted = new Set<string>();
     const skipped = new Set<string>();
-    const rows = this.db.prepare("SELECT kind,left_id,right_id,skip_round FROM events WHERE undone=0 AND kind IN ('vote','skip')").all() as unknown as Event[];
+    const rows = this.db.prepare("SELECT kind,left_id,right_id,skip_round FROM events WHERE account_id=? AND undone=0 AND kind IN ('vote','skip')").all(this.accountId) as unknown as Event[];
     let votes = 0;
     for (const event of rows) {
       const a = event.left_id!, b = event.right_id!;
@@ -106,7 +138,7 @@ export class Store {
   }
 
   private setPair(pair: Pair | null) {
-    this.db.prepare('UPDATE settings SET left_id=?, right_id=? WHERE singleton=1').run(pair?.[0] ?? null, pair?.[1] ?? null);
+    this.db.prepare('UPDATE settings SET left_id=?, right_id=? WHERE account_id=?').run(pair?.[0] ?? null, pair?.[1] ?? null, this.accountId);
   }
 
   private ensurePair(preferred: Pair | null) {
@@ -129,20 +161,20 @@ export class Store {
     return settings.left_id !== null && settings.right_id !== null ? [settings.left_id, settings.right_id] : null;
   }
 
-  private bump() { this.db.exec('UPDATE settings SET revision=revision+1 WHERE singleton=1'); }
+  private bump() { this.db.prepare('UPDATE settings SET revision=revision+1 WHERE account_id=?').run(this.accountId); }
 
   sync(books: Book[]) {
     this.transaction(() => {
       const prior = this.settings();
-      let position = Number(this.db.prepare('SELECT COALESCE(MAX(position), 0) AS position FROM books').get()!.position);
-      this.db.exec('UPDATE books SET active=0');
-      const upsert = this.db.prepare(`INSERT INTO books(id,library_id,title,author,has_cover,cover_version,position,active)
-        VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET library_id=excluded.library_id,title=excluded.title,
+      let position = Number(this.db.prepare('SELECT COALESCE(MAX(position), 0) AS position FROM books WHERE account_id=?').get(this.accountId)!.position);
+      this.db.prepare('UPDATE books SET active=0 WHERE account_id=?').run(this.accountId);
+      const upsert = this.db.prepare(`INSERT INTO books(account_id,id,library_id,title,author,has_cover,cover_version,position,active)
+        VALUES(?,?,?,?,?,?,?,?,1) ON CONFLICT(account_id,id) DO UPDATE SET library_id=excluded.library_id,title=excluded.title,
         author=excluded.author,has_cover=excluded.has_cover,cover_version=excluded.cover_version,active=1`);
       for (const book of [...books].sort((a, b) => a.id - b.id)) {
-        upsert.run(book.id, book.libraryId, book.title, book.author, Number(book.hasCover), book.coverVersion, ++position);
+        upsert.run(this.accountId, book.id, book.libraryId, book.title, book.author, Number(book.hasCover), book.coverVersion, ++position);
       }
-      this.db.prepare('UPDATE settings SET last_success=?, last_error=NULL WHERE singleton=1').run(new Date().toISOString());
+      this.db.prepare('UPDATE settings SET last_success=?, last_error=NULL WHERE account_id=?').run(new Date().toISOString(), this.accountId);
       this.ensurePair(this.currentPair(prior));
       this.bump();
     });
@@ -150,13 +182,13 @@ export class Store {
 
   failedRefresh(message: string) {
     this.transaction(() => {
-      this.db.prepare('UPDATE settings SET last_error=? WHERE singleton=1').run(message);
+      this.db.prepare('UPDATE settings SET last_error=? WHERE account_id=?').run(message, this.accountId);
       this.bump();
     });
   }
 
   cover(id: number) {
-    return this.db.prepare('SELECT id, cover_version AS version FROM books WHERE id=? AND active=1 AND has_cover=1').get(id);
+    return this.db.prepare('SELECT id, cover_version AS version FROM books WHERE account_id=? AND id=? AND active=1 AND has_cover=1').get(this.accountId, id);
   }
 
   snapshot() {
@@ -173,20 +205,20 @@ export class Store {
       matchup: pair,
       comparisons: votes,
       compared: queue.filter(book => counts.has(book.id)).length,
-      archived: Number(this.db.prepare('SELECT COUNT(*) AS count FROM books WHERE active=0').get()!.count),
+      archived: Number(this.db.prepare('SELECT COUNT(*) AS count FROM books WHERE account_id=? AND active=0').get(this.accountId)!.count),
       lastSuccess: settings.last_success,
       stale: Boolean(settings.last_error),
       refreshError: settings.last_error,
-      canUndo: Boolean(this.db.prepare('SELECT id FROM events WHERE undone=0 ORDER BY id DESC LIMIT 1').get()),
+      canUndo: Boolean(this.db.prepare('SELECT id FROM events WHERE account_id=? AND undone=0 ORDER BY id DESC LIMIT 1').get(this.accountId)),
       canRetry: !pair && skipped.size > 0 && Boolean(choosePair(queue, counts, voted)),
     };
   }
 
   private assignOrder(ids: number[]) {
-    const get = this.db.prepare('SELECT position FROM books WHERE id=?');
-    const positions = ids.map(id => Number(get.get(id)!.position)).sort((a, b) => a - b);
-    const update = this.db.prepare('UPDATE books SET position=? WHERE id=?');
-    ids.forEach((id, index) => update.run(positions[index], id));
+    const get = this.db.prepare('SELECT position FROM books WHERE account_id=? AND id=?');
+    const positions = ids.map(id => Number(get.get(this.accountId, id)!.position)).sort((a, b) => a - b);
+    const update = this.db.prepare('UPDATE books SET position=? WHERE account_id=? AND id=?');
+    ids.forEach((id, index) => update.run(positions[index], this.accountId, id));
   }
 
   private promote(queue: BookRow[], from: number, to: number): number[] {
@@ -209,13 +241,13 @@ export class Store {
       let pinId: number | null = null, priorPin: number | null = null, winner: number | null = null;
       let preferred = pair;
       if (action.type === 'undo') {
-        const event = this.db.prepare('SELECT * FROM events WHERE undone=0 ORDER BY id DESC LIMIT 1').get() as unknown as Event | undefined;
+        const event = this.db.prepare('SELECT * FROM events WHERE account_id=? AND undone=0 ORDER BY id DESC LIMIT 1').get(this.accountId) as unknown as Event | undefined;
         if (!event) throw new ActionError('There is nothing to undo.');
         const order = JSON.parse(event.prior_order) as number[];
         if (order.length) this.assignOrder(order);
-        if (event.pin_id !== null) this.db.prepare('UPDATE books SET pinned=? WHERE id=?').run(event.prior_pin, event.pin_id);
-        this.db.prepare('UPDATE events SET undone=1 WHERE id=?').run(event.id);
-        this.db.prepare('UPDATE settings SET skip_round=? WHERE singleton=1').run(event.skip_round);
+        if (event.pin_id !== null) this.db.prepare('UPDATE books SET pinned=? WHERE account_id=? AND id=?').run(event.prior_pin, this.accountId, event.pin_id);
+        this.db.prepare('UPDATE events SET undone=1 WHERE account_id=? AND id=?').run(this.accountId, event.id);
+        this.db.prepare('UPDATE settings SET skip_round=? WHERE account_id=?').run(event.skip_round, this.accountId);
         preferred = event.left_id !== null && event.right_id !== null ? [event.left_id, event.right_id] : null;
       } else {
         switch (action.type) {
@@ -238,7 +270,7 @@ export class Store {
             if (from !== action.rank - 1) previousOrder = this.promote(queue, from, action.rank - 1);
             pinId = action.id;
             priorPin = queue[from].pinned;
-            this.db.prepare('UPDATE books SET pinned=1 WHERE id=?').run(pinId);
+            this.db.prepare('UPDATE books SET pinned=1 WHERE account_id=? AND id=?').run(this.accountId, pinId);
             break;
           }
           case 'release': {
@@ -246,16 +278,16 @@ export class Store {
             if (!book?.pinned) throw new ActionError('This book is not held in place.');
             pinId = book.id;
             priorPin = book.pinned;
-            this.db.prepare('UPDATE books SET pinned=0 WHERE id=?').run(pinId);
+            this.db.prepare('UPDATE books SET pinned=0 WHERE account_id=? AND id=?').run(this.accountId, pinId);
             break;
           }
           case 'retry':
             if (!this.snapshot().canRetry) throw new ActionError('There are no skipped matchups to revisit.');
-            this.db.exec('UPDATE settings SET skip_round=skip_round+1 WHERE singleton=1');
+            this.db.prepare('UPDATE settings SET skip_round=skip_round+1 WHERE account_id=?').run(this.accountId);
             break;
         }
-        this.db.prepare(`INSERT INTO events(kind,left_id,right_id,winner,prior_order,pin_id,prior_pin,skip_round)
-          VALUES(?,?,?,?,?,?,?,?)`).run(action.type, pair?.[0] ?? null, pair?.[1] ?? null, winner, JSON.stringify(previousOrder), pinId, priorPin, settings.skip_round);
+        this.db.prepare(`INSERT INTO events(account_id,kind,left_id,right_id,winner,prior_order,pin_id,prior_pin,skip_round)
+          VALUES(?,?,?,?,?,?,?,?,?)`).run(this.accountId, action.type, pair?.[0] ?? null, pair?.[1] ?? null, winner, JSON.stringify(previousOrder), pinId, priorPin, settings.skip_round);
       }
       this.ensurePair(preferred);
       this.bump();

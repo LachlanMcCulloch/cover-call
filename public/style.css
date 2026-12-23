@@ -160,3 +160,37 @@ dialog input { width: 100%; font-size: 18px; padding: 11px; border: 1px solid #3
   .matchup-hint { margin-top: 20px; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+.header-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#account-link { font-size: 12px; color: var(--accent); padding: 8px 0; }
+.account-workspace { max-width: 680px; padding: 24px 18px 48px; margin: 0 auto; }
+.account-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.account-heading h1, .account-panel h1 { margin: 0 0 7px; }
+.account-heading p, .account-panel p { margin: 8px 0 12px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.account-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px; margin-bottom: 16px; }
+.account-panel h2 { font-size: 20px; }
+.account-panel h3 { margin: 0 0 8px; font-size: 15px; }
+.account-form { display: grid; gap: 14px; margin-top: 16px; }
+.account-form label { display: grid; gap: 6px; font-size: 13px; color: var(--text); }
+.account-form input:not([type=checkbox]), .account-form select { width: 100%; min-height: 44px; border: 1px solid #474b5a; border-radius: 8px; background: #17191e; padding: 10px 12px; font: inherit; color: var(--text); }
+.account-form button, .account-button { display: inline-flex; align-items: center; justify-content: center; width: fit-content; min-height: 44px; padding: 8px 14px; border: 1px solid #474b5a; border-radius: 8px; background: #272a33; color: var(--text); font-size: 13px; font-weight: 600; }
+.account-form button.primary { color: #17191e; background: var(--accent); border-color: var(--accent); }
+.account-form button:disabled { opacity: .45; }
+.account-form a { font-size: 13px; color: var(--accent); }
+.account-form .field-note { font-size: 12px; margin: -6px 0 0; }
+.account-instructions { border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-size: 13px; color: var(--muted); line-height: 1.55; }
+.account-instructions summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.account-instructions ol { margin-bottom: 0; padding-left: 22px; }
+.account-instructions li + li { margin-top: 7px; }
+.account-form fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+.account-form legend { color: var(--text); font-size: 13px; }
+.library-list { display: grid; gap: 8px; }
+.library-list label { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.library-list input { accent-color: var(--accent); width: 18px; height: 18px; }
+.admin-section { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+.account-list { list-style: none; margin: 8px 0 16px; padding: 0; }
+.account-list li { border-bottom: 1px solid var(--line); padding: 9px 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 420px) { .account-panel { padding: 16px; } .header-actions { gap: 6px; } }
+.account-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.account-list li span { min-width: 0; }
+.account-list .account-button { flex-shrink: 0; min-height: 36px; }

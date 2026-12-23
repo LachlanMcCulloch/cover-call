@@ -9,6 +9,7 @@ interface FixtureBook {
 }
 const dir = fileURLToPath(new URL('.', import.meta.url));
 export const MOCK_KEY = 'fixture-key-cover-call-not-real';
+export const MOCK_READER_KEY = 'fixture-reader-key-not-real';
 const original = JSON.parse(readFileSync(join(dir, 'library.json'), 'utf8')) as FixtureBook[];
 const audio = new Set(['m4b', 'm4a', 'mp3', 'opus', 'flac', 'ogg']);
 function json(res: ServerResponse, status: number, data: unknown) {
@@ -54,11 +55,13 @@ export function createMock() {
         return json(res, 200, { ok: true });
       }
       if (path === '/fixture' && req.method === 'GET') return json(res, 200, { calls });
-      if (req.headers['x-api-key'] !== MOCK_KEY) return json(res, 401, { error: 'Invalid key' });
+      const allowed = req.headers['x-api-key'] === MOCK_KEY ? [1, 2] : req.headers['x-api-key'] === MOCK_READER_KEY ? [2] : [];
+      if (!allowed.length) return json(res, 401, { error: 'Invalid key' });
+      if (path === '/api/v1/libraries' && req.method === 'GET') return json(res, 200, allowed.map(id => ({ id, name: `Library ${id}` })));
       const query = /^\/api\/v1\/libraries\/(\d+)\/books$/.exec(path);
       if (req.method === 'POST' && query) {
         const id = Number(query[1]);
-        if (![1, 2].includes(id)) return json(res, 403, { error: 'Library denied' });
+        if (!allowed.includes(id)) return json(res, 403, { error: 'Library denied' });
         const input = await body(req);
         const { page, size } = input.pagination ?? {};
         calls.push({ method: req.method, path, page });
@@ -83,7 +86,7 @@ export function createMock() {
       const bookPath = /^\/api\/v1\/books\/(\d+)\/(cover|audio-progress)$/.exec(path);
       if (req.method === 'GET' && bookPath) {
         calls.push({ method: req.method, path });
-        const book = library.find(b => b.id === Number(bookPath[1]) && b.libraryId !== 3);
+        const book = library.find(b => b.id === Number(bookPath[1]) && allowed.includes(b.libraryId));
         if (!book) return json(res, 404, { error: 'Unknown book' });
         if (bookPath[2] === 'audio-progress') return json(res, 200, book.audioProgress ? { percentage: book.audioProgress, positionSeconds: 300 } : null);
         if (book.cover && url.searchParams.get('size') === 'display') {

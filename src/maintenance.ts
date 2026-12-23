@@ -3,7 +3,9 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync,
 import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readBookOrbitConfig } from './bookorbit.ts';
+import { loadLegacyConfig } from './config.ts';
+import { Accounts } from './accounts.ts';
+import { OWNER_ACCOUNT } from './store.ts';
 
 // Backup is an online SQLite snapshot. Restore requires the app to be stopped.
 const directory = process.env.DATA_DIR ?? 'data';
@@ -21,12 +23,34 @@ try {
   } else if (process.argv[2] === 'restore') {
     await pipeline(process.stdin, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
     const db = new DatabaseSync(temporary, { readOnly: true });
+    let authenticated = false;
     try {
-      const valid = db.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok';
-      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('books','settings','events')").all();
-      const source = db.prepare('SELECT source FROM settings WHERE singleton=1').get()?.source;
-      if (!valid || tables.length !== 3 || source !== readBookOrbitConfig(process.env).url) throw new Error('Backup is invalid or belongs to a different BookOrbit URL.');
+      const table = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+      if (db.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' || db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Backup is invalid.');
+      authenticated = table('accounts');
+      if (authenticated) {
+        if (!['account_config', 'orbit_servers', 'orbit_connections', 'sessions'].every(table) || !db.prepare('SELECT 1 FROM accounts WHERE id=? AND role=?').get(OWNER_ACCOUNT, 'admin')) throw new Error('Backup accounts are invalid.');
+        const queueTables = ['books', 'settings', 'events'].filter(table);
+        if (queueTables.length !== 0 && queueTables.length !== 3) throw new Error('Backup queue tables are invalid.');
+      } else {
+        if (!['books', 'settings', 'events'].every(table)) throw new Error('Backup is invalid.');
+        const scoped = db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name='account_id'").get();
+        const source = scoped
+          ? db.prepare('SELECT source FROM settings WHERE account_id=?').get(OWNER_ACCOUNT)?.source
+          : db.prepare('SELECT source FROM settings WHERE singleton=1').get()?.source;
+        if (source !== loadLegacyConfig(directory, process.env)?.url) throw new Error('Backup belongs to a different BookOrbit URL.');
+      }
     } finally { db.close(); }
+    if (authenticated) {
+      const accounts = new Accounts(temporary, process.env.COVER_CALL_SECRET ?? '');
+      try { accounts.db.exec('DELETE FROM sessions'); }
+      finally { accounts.close(); }
+    } else if (existsSync(path)) {
+      const current = new DatabaseSync(path, { readOnly: true });
+      try {
+        if (current.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'").get() && current.prepare('SELECT 1 FROM accounts LIMIT 1').get()) throw new Error('A legacy backup cannot replace an authenticated database.');
+      } finally { current.close(); }
+    }
     // A stopped app has checkpointed its database; old sidecars must never accompany the restored file.
     rmSync(`${path}-wal`, { force: true });
     rmSync(`${path}-shm`, { force: true });
@@ -36,7 +60,7 @@ try {
     throw new Error('Usage: maintenance.ts backup | restore');
   }
 } catch {
-  console.error('Maintenance failed. Check the data directory, backup integrity and BookOrbit URL.');
+  console.error('Maintenance failed. Check the data directory, backup integrity, BookOrbit URL and COVER_CALL_SECRET.');
   process.exitCode = 1;
 } finally {
   rmSync(temporary, { force: true });

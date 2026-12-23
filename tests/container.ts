@@ -23,7 +23,7 @@ const base = `http://127.0.0.1:${port}`;
 const context = process.env.DOCKER_CONTEXT ?? 'orbstack';
 const image = process.env.COVER_CALL_TEST_IMAGE ?? 'cover-call-cover-call:latest';
 const args = ['--context', context, 'compose', '-p', project, '--env-file', '.env.example', '-f', 'compose.yaml', '-f', override];
-const env = { ...process.env, BOOKORBIT_URL: 'http://mock:8790', BOOKORBIT_API_KEY: MOCK_KEY, BOOKORBIT_LIBRARY_IDS: '1,2', PORT: String(port), BIND_ADDRESS: '127.0.0.1', APP_ALLOWED_HOSTS: '127.0.0.1,localhost' };
+const env: NodeJS.ProcessEnv = { ...process.env, BOOKORBIT_URL: 'http://mock:8790', BOOKORBIT_API_KEY: MOCK_KEY, BOOKORBIT_LIBRARY_IDS: '1,2', PORT: String(port), BIND_ADDRESS: '127.0.0.1', APP_ALLOWED_HOSTS: '127.0.0.1,localhost', COVER_CALL_ADMIN_USERNAME: 'admin', COVER_CALL_ADMIN_PASSWORD: '', COVER_CALL_SECRET: '', COVER_CALL_SECURE_COOKIE: 'false' };
 writeFileSync(override, `services:
   cover-call:
     image: ${image}
@@ -65,6 +65,10 @@ try {
   assert(css.ok && (await css.text()).includes('.matchup.voting .book-choice.chosen'));
   const client = await fetch(`${base}/app.js`);
   assert(client.ok && (await client.text()).includes('/api/action'));
+  const account = await fetch(`${base}/account`);
+  assert(account.ok && (await account.text()).includes('id="login-form"'));
+  const accountClient = await fetch(`${base}/account.js`);
+  assert(accountClient.ok && (await accountClient.text()).includes('/api/login'));
   const initial = await api('/api/refresh', {});
   assert.equal(initial.stale, false, initial.refreshError);
   assert.equal(initial.queue.length, 10);
@@ -86,6 +90,24 @@ try {
   assert.deepEqual(restored.matchup, skipped.matchup);
   assert.equal(restored.comparisons, skipped.comparisons);
   console.log(`PASS ${context}: Compose import, cover proxy, vote, manual pin, skip and named-volume persistence across container recreation`);
+  env.COVER_CALL_ADMIN_PASSWORD = 'fixture-container-password';
+  env.COVER_CALL_SECRET = 'd'.repeat(64);
+  compose('up', '-d', '--force-recreate', '--no-deps', '--no-build', 'cover-call');
+  await waitHealthy();
+  assert.equal((await fetch(`${base}/api/state`)).status, 401);
+  const login = await fetch(`${base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: env.COVER_CALL_ADMIN_PASSWORD }) });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const migrated = await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json() as any;
+  assert.equal(migrated.scope, 'owner');
+  assert.deepEqual(migrated.queue.map((book: any) => book.id), restored.queue.map((book: any) => book.id));
+  assert.equal(migrated.comparisons, restored.comparisons);
+  env.COVER_CALL_ADMIN_PASSWORD = '';
+  compose('up', '-d', '--force-recreate', '--no-deps', '--no-build', 'cover-call');
+  await waitHealthy();
+  assert.equal((await fetch(`${base}/api/state`)).status, 401);
+  assert.deepEqual(await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json(), migrated);
+  console.log(`PASS ${context}: authenticated upgrade, migrated owner queue and persistent sessions after removing the bootstrap password`);
 } catch (error) {
   console.error(`OrbStack smoke test failed: ${error instanceof Error ? error.message : String(error)}`);
   throw error;

@@ -7,6 +7,7 @@ interface QueueBook {
   cover: string | null;
 }
 interface State {
+  scope?: string;
   revision: number;
   queue: QueueBook[];
   matchup: [number, number] | null;
@@ -36,6 +37,7 @@ const skipButton = element<HTMLButtonElement>('skip');
 const dialog = element<HTMLDialogElement>('move-dialog');
 const moveRank = element<HTMLInputElement>('move-rank');
 let state: State | null = null;
+let sessionScope: string | undefined;
 let busy = false;
 let refreshing = false;
 let movedId: number | null = null;
@@ -296,6 +298,7 @@ async function json(path: string, payload?: object) {
   const response = await fetch(path, payload ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {});
   const result = await response.json();
   if (!response.ok) {
+    if (response.status === 401) location.assign('/account');
     if (response.status === 409 && result.state) render(result.state);
     throw new Error(result.error ?? 'Something went wrong.');
   }
@@ -326,7 +329,7 @@ async function action(payload: ActionPayload) {
   const feedback = showActionFeedback(payload);
   let outgoing: HTMLElement | undefined;
   try {
-    const saved = json('/api/action', { ...payload, revision: state.revision }).then(async next => ({ next, prepared: await prepareChoices(next) }));
+    const saved = json('/api/action', { ...payload, revision: state.revision, scope: state.scope }).then(async next => ({ next, prepared: await prepareChoices(next) }));
     const [{ next, prepared }] = await Promise.all([saved, feedback]);
     const changed = pairContent(state) !== pairContent(next);
     const positions = queuePositions();
@@ -345,7 +348,7 @@ async function refresh() {
   controls();
   reportError();
   try {
-    const next = await json('/api/refresh', {});
+    const next = await json('/api/refresh', { scope: sessionScope });
     render(next, await prepareChoices(next));
     await finishEntrance();
   }
@@ -367,6 +370,14 @@ element<HTMLFormElement>('move-form').addEventListener('submit', event => {
 
 async function open() {
   try {
+    const response = await fetch('/api/session');
+    if (!response.ok) throw new Error('Could not check your session.');
+    const session = await response.json();
+    if (session.enabled) {
+      if (!session.account || !session.connected) { location.replace('/account'); return; }
+      sessionScope = session.scope;
+      element('account-link').hidden = false;
+    }
     const next = await json('/api/state');
     render(next, await prepareChoices(next));
   }
@@ -388,4 +399,5 @@ queueTab.addEventListener('click', () => setActiveTab(true));
 window.addEventListener('scroll', () => {
   if (window.innerWidth < 760) setActiveTab(element('queue').getBoundingClientRect().top < 120);
 }, { passive: true });
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 void open();

@@ -1,8 +1,37 @@
 # Cover Call
 
-A private, single-user companion to BookOrbit. Pick which of two books you would read first, and gradually order your entire unstarted library. Cover Call runs independently of BookOrbit and stores its own reading queue in SQLite.
+A private, multi-user companion to BookOrbit. Pick which of two books you would read first, and gradually order your entire unstarted library. Cover Call runs independently of BookOrbit and stores each reader's queue in SQLite.
 
-## Configure BookOrbit
+## Enable multi-user accounts
+
+Cover Call supports local username/password accounts with administrator and reader roles. Administrators create accounts, reset passwords, disable accounts, and manage the BookOrbit servers available to readers. Each reader connects their own BookOrbit API key and selects their libraries. Queues, votes, pinned positions and history are private to each reader and BookOrbit server.
+
+### Upgrade an existing installation
+
+1. Back up the existing database using the maintenance command below. Keep the existing persistent data directory and any configured `BOOKORBIT_URL`, `BOOKORBIT_API_KEY`, and `BOOKORBIT_LIBRARY_IDS` for the first authenticated startup. If you used the previous setup wizard, the saved `bookorbit.json` connection is imported automatically.
+2. Add the following values to `.env` or your Portainer stack environment. Choose a unique initial password of at least 12 characters and generate a random 32-byte secret using `openssl rand -hex 32`.
+
+   ```dotenv
+   COVER_CALL_ADMIN_USERNAME=admin
+   COVER_CALL_ADMIN_PASSWORD=your-unique-initial-password
+   COVER_CALL_SECRET=your-64-character-hexadecimal-secret
+   COVER_CALL_SECURE_COOKIE=true
+   ```
+
+   Set `COVER_CALL_SECURE_COOKIE=true` for HTTPS access, including when TLS terminates at a reverse proxy. For loopback-only HTTP development use `false`. Use HTTPS whenever readers sign in over the network.
+3. Rebuild and restart the application with the existing data volume. The initial administrator receives the existing queue, ranking history and BookOrbit connection automatically.
+4. Open Cover Call and sign in with the initial administrator credentials. Remove `COVER_CALL_ADMIN_PASSWORD` from the environment after verifying sign-in. Keep `COVER_CALL_SECRET` unchanged and back it up separately in a protected location. Authentication remains enabled on subsequent restarts.
+
+For a new multi-user installation, set the same administrator variables and leave the three `BOOKORBIT_*` connection settings empty. Sign in, open **Account**, and add a BookOrbit server under **Administration**. The URL must be reachable from the Cover Call backend. Existing installations without the bootstrap configuration continue in the original private single-user mode until you enable accounts.
+
+### Add readers and connect their libraries
+
+1. As an administrator, open **Account → Administration** and add the BookOrbit servers you want to make available. Create each reader's account with a username, temporary password and Reader role. Share the credentials privately.
+2. The reader signs in to Cover Call and selects a BookOrbit server. Follow the on-screen instructions to create a dedicated read-only API key in BookOrbit under **Settings → You → API keys**. Select the desired libraries in the API key's scope and leave extra permissions disabled.
+3. Paste the key and select **Load libraries**. Choose the libraries to import and save the connection. Cover Call discovers libraries using that reader's key and stores the key encrypted with `COVER_CALL_SECRET`. It does not display saved keys.
+4. The reader can change their password, update their key and select a different available server in **Account**. Each server has its own reading queue. Disabling an account revokes its sessions, and disabling a server preserves its saved reading queues while preventing access until it is enabled again.
+
+## Configure BookOrbit for single-user mode or migration
 
 On your **BookOrbit v3.13.0** instance, sign in as the person whose reading queue you want. Under **Settings → You → API keys**, create a dedicated key named `Cover Call`. API keys must be enabled on the server and your user needs the permission to create them.
 
@@ -11,9 +40,9 @@ On your **BookOrbit v3.13.0** instance, sign in as the person whose reading queu
 - Leave extra permissions and administrator access disabled.
 - Use the numeric IDs of these libraries in `BOOKORBIT_LIBRARY_IDS`. You can discover IDs from the authenticated `GET /api/v1/libraries` operation or your library's URL in BookOrbit. The app queries only the explicitly configured IDs, even if the key has a broader scope.
 
-Copy `.env.example` to `.env`, restrict access with `chmod 600 .env`, and set `BOOKORBIT_URL`, `BOOKORBIT_API_KEY`, and `BOOKORBIT_LIBRARY_IDS`. Use the BookOrbit base URL as reachable **from Cover Call's backend**. Omit `/api/v1` from the URL. Prefer HTTPS, especially across a network. The key is supplied only to the BookOrbit backend in the `X-Api-Key` request header. There are no external analytics, fonts or browser BookOrbit requests. The app blocks upstream redirects to avoid forwarding credentials to another origin.
+Copy `.env.example` to `.env`, restrict access with `chmod 600 .env`, and set `BOOKORBIT_URL`, `BOOKORBIT_API_KEY`, and `BOOKORBIT_LIBRARY_IDS`. Use the BookOrbit base URL as reachable **from Cover Call's backend**. Omit `/api/v1` from the URL. Prefer HTTPS, especially across a network. The key is supplied to BookOrbit by the Cover Call backend in the `X-Api-Key` request header. There are no external analytics, fonts or browser BookOrbit requests. The app blocks upstream redirects to avoid forwarding credentials to another origin.
 
-Keep using the same BookOrbit instance and key owner with this database; book IDs are local to the instance. A new key for the same user can be rotated in `.env` and the app restarted. The app rejects a different configured server URL with an existing database. Use a fresh data directory/volume for a different BookOrbit server or reading account.
+In single-user mode, keep using the same BookOrbit instance and key owner with this database. Book IDs are local to the instance. A new key for the same user can be rotated in `.env` and the app restarted. The app rejects a different configured server URL with an existing database. Use a fresh data directory/volume for a different BookOrbit server or reading account.
 
 ## Run locally
 
@@ -109,7 +138,7 @@ APP_ALLOWED_HOSTS=localhost,127.0.0.1,192.168.1.50
 
 Run `docker compose up -d` again and open `http://192.168.1.50:8787` from your phone on the LAN. Only permit the intended LAN clients through your host firewall.
 
-**Tailscale access.** Either bind specifically to the server's Tailscale IP with the corresponding host in `APP_ALLOWED_HOSTS`, or keep the loopback bind and use an existing private Tailscale Serve / reverse proxy route to `http://127.0.0.1:8787`. Add the private proxy's hostname to `APP_ALLOWED_HOSTS` and have the proxy preserve the original `Host` header. Restrict access using your existing tailnet grants/ACLs. Use the private hostname on iPhone. Keep any proxy route limited to your intended private interface and users. Cover Call relies on that private network or proxy for authentication, so every device given access can view and change the same queue. Do not enable public port forwarding or Tailscale Funnel.
+**Tailscale access.** Either bind specifically to the server's Tailscale IP with the corresponding host in `APP_ALLOWED_HOSTS`, or keep the loopback bind and use an existing private Tailscale Serve / reverse proxy route to `http://127.0.0.1:8787`. Add the private proxy's hostname to `APP_ALLOWED_HOSTS` and have the proxy preserve the original `Host` header. Restrict access using your existing tailnet grants/ACLs. Use the private hostname on iPhone. Keep any proxy route limited to your intended private interface and users. Enable multi-user accounts and use HTTPS for private reader access. In legacy single-user mode, access to the private route grants access to the shared queue. Do not enable public port forwarding or Tailscale Funnel.
 
 To migrate an existing queue from your Mac, create a backup using the commands below. Copy the backup securely to the home server along with the project source, configure the same BookOrbit base URL and key owner, build the image, and restore the backup into the new named volume before bringing the app up. Stop the local real-library app after migration to keep one authoritative queue.
 
@@ -117,11 +146,11 @@ After changing `.env`, recreate the container with `docker compose up -d`. To up
 
 ## Portainer (Docker Standalone)
 
-Create a Git-backed stack from the Cover Call repository in Portainer. Under **Stacks → Add stack → Git repository**, supply the repository URL, `refs/heads/main`, and the Compose path. Specify the BookOrbit URL, read-only API key and selected numeric library IDs in Portainer's environment variable settings. The repository contains the Dockerfile and build context for a host-native image. The default Compose path is `compose.yaml`. For a reverse proxy on an existing Docker network, use `compose.proxy.yaml` and set `COVER_CALL_PROXY_NETWORK` to that network's exact name. This variant publishes no host port. Set `APP_ALLOWED_HOSTS` to include the private proxy hostname and `127.0.0.1`, then route the proxy to `cover-call:8787` on the shared network.
+Create a Git-backed stack from the Cover Call repository in Portainer. Under **Stacks → Add stack → Git repository**, supply the repository URL, `refs/heads/main`, and the Compose path. Specify the multi-user administrator and secret variables in Portainer's environment variable settings. For migration or single-user mode, also supply the existing BookOrbit URL, read-only API key and selected numeric library IDs. The repository contains the Dockerfile and build context for a host-native image. The default Compose path is `compose.yaml`. For a reverse proxy on an existing Docker network, use `compose.proxy.yaml` and set `COVER_CALL_PROXY_NETWORK` to that network's exact name. This variant publishes no host port. Set `APP_ALLOWED_HOSTS` to include the private proxy hostname and `127.0.0.1`, then route the proxy to `cover-call:8787` on the shared network.
 
 If using the standard Compose path, leave the default loopback bind for a proxy on the Docker host or explicitly bind to its Tailscale/private interface. Configure the matching private hostname or IP and `127.0.0.1` in `APP_ALLOWED_HOSTS`. Keep the stack name `cover-call` to maintain the same named volume on future updates. Check your existing BookOrbit container's networks and port mapping in Portainer to establish which private route your home server uses before choosing one of these paths.
 
-Alternatively, build and export a local Docker image tagged `cover-call:1.0.0` for the host's CPU architecture, import the image under Portainer's **Images → Import**, and deploy `deploy/portainer.image.yaml` via the stack upload or web editor. The stack uses the imported image directly. For more information, see [Portainer's stack documentation](https://docs.portainer.io/user/docker/stacks/add) and [image import documentation](https://docs.portainer.io/user/docker/images/import).
+Alternatively, build and export a local Docker image tagged `cover-call:1.1.0` for the host's CPU architecture, import the image under Portainer's **Images → Import**, and deploy `deploy/portainer.image.yaml` via the stack upload or web editor. The stack uses the imported image directly. For more information, see [Portainer's stack documentation](https://docs.portainer.io/user/docker/stacks/add) and [image import documentation](https://docs.portainer.io/user/docker/images/import).
 
 To migrate a queue onto the Portainer Docker host, copy your SQLite backup securely to the host. Create the stack with the same BookOrbit URL and key owner, stop its app container, and use the restore command in the backup section with the stack's actual persistent volume. A shell on the host or the [Portainer Agent volume browser](https://docs.portainer.io/user/docker/volumes/browse) can transfer the backup. Keep the backup private and out of the Git repository. Verify the restored queue before retiring the Mac instance.
 
@@ -139,7 +168,7 @@ umask 077
 docker compose exec -T cover-call node --disable-warning=ExperimentalWarning src/maintenance.ts backup > backups/cover-call.sqlite
 ```
 
-To restore, keep the original BookOrbit URL and user. Stop Cover Call first to prevent any live SQLite connection. The restore command validates the supplied database and the configured server URL before replacing it. Save a backup of the current queue before restoring if you want to retain its current state.
+To restore, stop Cover Call first to prevent any live SQLite connection. An authenticated backup includes the accounts, encrypted keys, server configuration and reading queues, and requires the original `COVER_CALL_SECRET`. Restored users must sign in again. A single-user backup requires the original BookOrbit URL and key owner. The restore command validates database integrity and the applicable configuration before replacing it. Save a backup of your current database first. A legacy backup cannot replace an authenticated database directly.
 
 ```sh
 docker compose stop cover-call
@@ -190,8 +219,8 @@ npm run test:container
 ### Local verification results
 
 - TypeScript type check and browser build passed with Node.js 22.22.1. The lockfile was verified with a clean offline npm install.
-- Four SQLite tests passed, covering transactional ranking, duplicate-tab revisions, archive and re-entry, skipped matchups, undo, reopening the database and backup/restore (including rejecting an invalid backup).
-- The Chromium phone-viewport test passed multi-page import, file deduplication, status/availability filtering, scoped authenticated covers, direct-cover touch votes, stationary mouse and touch press, selection lift, continuous deck transition and skip animations, mobile navigation, reduced-motion behavior, undo, pinned reorder, browser reload, a new arrival, a failed later-page refresh, archive on successful refresh, and actual app-process restart. The browser request and static asset audit found no API key. Cross-origin mutation and a foreign HTTP Host header were rejected.
+- The SQLite tests cover transactional ranking, duplicate-tab revisions, archive and re-entry, skipped matchups, undo, reopening the database and backup/restore (including rejecting an invalid backup), account isolation, password and session management, encrypted keys, and the legacy migration.
+- The Chromium phone-viewport test covers multi-page import, file deduplication, status/availability filtering, scoped authenticated covers, direct-cover touch votes, stationary mouse and touch press, selection lift, continuous deck transition and skip animations, mobile navigation, reduced-motion behavior, undo, pinned reorder, browser reload, a new arrival, a failed later-page refresh, archive on successful refresh, and actual app-process restart. The browser request and static asset audit found no API key. Cross-origin mutation and a foreign HTTP Host header were rejected. The multi-user browser scenario verifies the owner migration, account and server creation, per-reader library discovery, authenticated queue and cover isolation, and session persistence across an app restart.
 - Docker Compose configuration validation and image build passed using OrbStack. The isolated Compose test imported the mock library, retrieved a proxied cover, recorded a vote, pinned a book, skipped a matchup, recreated the actual app container and verified that its named-volume state and the current matchup were preserved.
 
 The real-library import and authenticated cover proxy were also verified locally against BookOrbit v3.13.0. On your home server, check its network route to BookOrbit, test on your physical iPhone in Safari, and verify the private proxy/firewall and named-volume permissions. Re-verify the adapter when upgrading BookOrbit.

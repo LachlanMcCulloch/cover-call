@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createMock, MOCK_KEY } from '../fixtures/server.ts';
+import { createMock, MOCK_KEY, MOCK_READER_KEY } from '../fixtures/server.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const chromePath = process.env.CHROME_PATH ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium');
@@ -150,11 +150,11 @@ const logs: string[] = [];
 let app: ChildProcess | undefined;
 let chrome: ChildProcess | undefined;
 let browser: Browser | undefined;
-async function launchApp() {
+async function launchApp(overrides: NodeJS.ProcessEnv = {}) {
   app = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/server.ts'], {
     cwd: root, env: { ...process.env, BOOKORBIT_URL: mockURL, BOOKORBIT_API_KEY: MOCK_KEY,
       BOOKORBIT_LIBRARY_IDS: '1,2', BOOKORBIT_PAGE_SIZE: '3', DATA_DIR: join(tmp, 'data'),
-      PORT: String(appPort), LISTEN_HOST: '127.0.0.1', APP_ALLOWED_HOSTS: '127.0.0.1' },
+      PORT: String(appPort), LISTEN_HOST: '127.0.0.1', APP_ALLOWED_HOSTS: '127.0.0.1', COVER_CALL_ADMIN_USERNAME: 'admin', COVER_CALL_ADMIN_PASSWORD: '', COVER_CALL_SECRET: '', COVER_CALL_SECURE_COOKIE: 'false', ...overrides },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   app.stdout?.on('data', chunk => logs.push(String(chunk)));
@@ -364,6 +364,78 @@ try {
   });
   assert.equal(badHost, 403);
   console.log('PASS browser destinations, request headers and client assets contain no key; cross-origin and foreign Host rejected');
+
+  // Enable accounts on the actual existing database, then exercise account setup in the browser.
+  const secret = 'c'.repeat(64);
+  const adminPassword = 'fixture-owner-password';
+  const readerPassword = 'fixture-reader-password';
+  const fillForm = async (id: string, values: Record<string, string>) => {
+    await browser!.evaluate(`(() => {
+      const form = document.getElementById(${JSON.stringify(id)});
+      for (const [name, value] of Object.entries(${JSON.stringify(values)})) {
+        form.elements.namedItem(name).value = value;
+      }
+      form.requestSubmit();
+    })()`);
+  };
+  await stop(app);
+  await launchApp({ COVER_CALL_ADMIN_PASSWORD: adminPassword, COVER_CALL_SECRET: secret });
+  assert.equal((await fetch(`${appURL}/api/state`)).status, 401);
+  assert.equal((await fetch(`${appURL}/api/cover/101`)).status, 401);
+  await browser.reload();
+  await until(() => browser!.evaluate<boolean>('location.pathname === "/account" && !document.querySelector("#login-panel").hidden'), 'sign-in screen');
+  await fillForm('login-form', { username: 'admin', password: adminPassword });
+  await until(() => browser!.evaluate<boolean>('location.pathname === "/" && document.querySelector("#account-link") && !document.querySelector("#account-link").hidden'), 'owner queue');
+  await browser.waitQueue(persisted.queue.map((book: any) => book.id));
+  const ownerState = await browser.evaluate<any>('fetch("/api/state").then(r => r.json())');
+  assert.equal(ownerState.comparisons, persisted.comparisons);
+  assert.equal(ownerState.scope, 'owner');
+  await browser.click('#account-link');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#admin-panel")?.hidden && document.querySelector("#server-list li") !== null'), 'admin settings');
+  assert(await browser.evaluate<boolean>('document.documentElement.scrollWidth === 390'));
+  await fillForm('server-form', { name: 'Second server', url: `http://localhost:${mockAddress.port}` });
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#server-list").textContent.includes("Second server")'), 'server added');
+  await fillForm('user-form', { username: 'reader', password: readerPassword, role: 'user' });
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#user-list").textContent.includes("reader")'), 'reader created');
+  await browser.click('#logout');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#login-panel")?.hidden && document.querySelector("#settings-panel")?.hidden'), 'owner signed out');
+  await fillForm('login-form', { username: 'reader', password: readerPassword });
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#settings-panel")?.hidden && document.querySelector("#orbit-server")?.options.length === 2'), 'reader settings');
+  assert(await browser.evaluate<boolean>('document.querySelector("#admin-panel").hidden'));
+  await browser.evaluate(`document.querySelector('#orbit-server').selectedIndex = 0; document.querySelector('#orbit-server').dispatchEvent(new Event('change')); document.querySelector('#orbit-key').value = ${JSON.stringify(MOCK_READER_KEY)};`);
+  await browser.click('#load-libraries');
+  await until(() => browser!.evaluate<boolean>('document.querySelector("#library-list").textContent.includes("Library 2")'), 'reader libraries loaded');
+  assert.equal(await browser.evaluate<number>('document.querySelectorAll("#library-list input").length'), 1);
+  await browser.evaluate('document.querySelector("#library-list input").checked = true');
+  await browser.click('#save-connection');
+  await until(() => browser!.evaluate<boolean>('location.pathname === "/" && document.querySelector("#account-link") && !document.querySelector("#account-link").hidden'), 'reader queue');
+  await browser.waitQueue([201, 202, 203, 204]);
+  const readerState = await browser.evaluate<any>('fetch("/api/state").then(r => r.json())');
+  assert.notEqual(readerState.scope, ownerState.scope);
+  assert.equal(readerState.comparisons, 0);
+  assert.equal(await browser.evaluate<number>('fetch("/api/admin/users").then(r => r.status)'), 403);
+  assert.equal(await browser.evaluate<number>(`fetch(${JSON.stringify(ownerState.queue.find((book: any) => book.cover).cover)}).then(r => r.status)`), 404);
+  assert.equal(await browser.evaluate<number>(`fetch('/api/action', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'skip',revision:${readerState.revision},scope:'owner'})}).then(r=>r.status)`), 409);
+  await browser.click('.book-choice[data-book-id="202"]');
+  await browser.waitQueue([202, 201, 203, 204]);
+  const afterReader = await browser.evaluate<any>('fetch("/api/account").then(r => r.json())');
+  assert(!JSON.stringify(afterReader).includes(MOCK_READER_KEY));
+  assert(!JSON.stringify(afterReader).includes(MOCK_KEY));
+  assert(!logs.join('').includes(MOCK_READER_KEY));
+  await stop(app);
+  await launchApp({ COVER_CALL_ADMIN_PASSWORD: '', COVER_CALL_SECRET: secret });
+  await browser.reload();
+  await browser.waitQueue([202, 201, 203, 204]);
+  await browser.click('#account-link');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#logout")?.hidden'), 'reader account after restart');
+  await browser.click('#logout');
+  await until(() => browser!.evaluate<boolean>('!document.querySelector("#login-panel")?.hidden && document.querySelector("#settings-panel")?.hidden'), 'reader signed out');
+  await fillForm('login-form', { username: 'admin', password: adminPassword });
+  await until(() => browser!.evaluate<boolean>('location.pathname === "/" && document.querySelector("#account-link") && !document.querySelector("#account-link").hidden'), 'owner again');
+  await browser.waitQueue(ownerState.queue.map((book: any) => book.id));
+  assert.equal((await browser.evaluate<any>('fetch("/api/state").then(r => r.json())')).comparisons, ownerState.comparisons);
+  console.log('PASS account migration, sign-in, admin account/server creation, per-reader key and library discovery, queue isolation, authenticated cover/action scopes and restart');
+
 } finally {
   browser?.close();
   await stop(chrome);

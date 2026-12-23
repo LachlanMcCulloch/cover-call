@@ -11,7 +11,7 @@ RUN mkdir -p /data && chown node:node /data && chmod 700 /data
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src/ ./src/
 COPY --chown=node:node public/ ./public/
-COPY --from=build --chown=node:node /app/public/app.js ./public/app.js
+COPY --from=build --chown=node:node /app/public/app.js /app/public/account.js ./public/
 ENV NODE_ENV=production DATA_DIR=/data LISTEN_HOST=0.0.0.0 PORT=8787
 USER node
 EXPOSE 8787

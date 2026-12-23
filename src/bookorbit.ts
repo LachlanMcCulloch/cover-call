@@ -173,6 +173,12 @@ export class BookOrbit {
       author: card.authors.join(', ') || 'Unknown author', hasCover: card.hasCover, coverVersion: card.coverVersion };
   }
 
+  async libraries(): Promise<Array<{ id: number; name: string }>> {
+    const result = await this.json('libraries');
+    contract(Array.isArray(result) && result.every(item => record(item) && positiveId(item.id) && typeof item.name === 'string'));
+    return result.map(item => ({ id: item.id, name: item.name }));
+  }
+
   async books(): Promise<Book[]> {
     const books: Book[] = [];
     const seen = new Set<number>();

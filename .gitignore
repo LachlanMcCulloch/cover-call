@@ -11,6 +11,7 @@
 *.sqlite-shm
 
 /public/app.js
+/public/account.js
 
 /releases/
 
