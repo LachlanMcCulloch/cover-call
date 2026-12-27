@@ -2,6 +2,7 @@ interface QueueBook {
   id: number;
   title: string;
   author: string;
+  skipped: boolean;
   pinned: boolean;
   comparisons: number;
   cover: string | null;
@@ -30,6 +31,10 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', tex
 }
 
 const matchup = element('matchup');
+const toggleHidden = element<HTMLButtonElement>('toggle-hidden');
+let showHidden = false;
+const isHidden = (book: QueueBook) => book.skipped && !book.comparisons;
+const visibleQueue = (current: State) => showHidden ? current.queue : current.queue.filter(book => !isHidden(book));
 const queueList = element<HTMLOListElement>('queue-list');
 const refreshButton = element<HTMLButtonElement>('refresh');
 const undoButton = element<HTMLButtonElement>('undo');
@@ -127,7 +132,7 @@ function openMove(book: QueueBook, rank: number) {
   movedId = book.id;
   element('move-title').textContent = book.title;
   moveRank.value = String(rank);
-  moveRank.max = String(state?.queue.length ?? 1);
+  moveRank.max = String(state ? visibleQueue(state).length : 1);
   dialog.showModal();
   moveRank.focus();
 }
@@ -141,7 +146,7 @@ function queueRow(book: QueueBook, index: number) {
   const badge = make('span', `book-status ${status}`);
   const comparedLabel = book.comparisons ? `${book.comparisons} ${book.comparisons === 1 ? 'comparison' : 'comparisons'}` : 'Provisional';
   const label = book.pinned ? `Held in place${book.comparisons ? ` · ${comparedLabel}` : ''}` : comparedLabel;
-  badge.append(make('i', `legend-dot ${status}`), document.createTextNode(label));
+  badge.append(make('i', `legend-dot ${status}`), document.createTextNode(book.skipped ? (isHidden(book) ? 'Hidden' : label + ' · Skipped') : label));
   meta.append(badge);
   const controls = make('div', 'queue-controls');
   const move = make('button', '', 'Move');
@@ -251,13 +256,18 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
   state = next;
   const pairChanged = previousPair !== pairContent(state);
   resetTransition();
-  const { queue } = state;
+  const hiddenCount = state.queue.filter(isHidden).length;
+  if (!hiddenCount) showHidden = false;
+  toggleHidden.hidden = !hiddenCount;
+  toggleHidden.textContent = showHidden ? 'Hide skipped books' : `Show hidden (${hiddenCount})`;
+  toggleHidden.setAttribute('aria-expanded', String(showHidden));
+  const queue = visibleQueue(state);
   const summary = element('round-summary');
   const showSummary = state.comparisons > 0 && queue.length > 0 && (state.comparisons % 6 === 0 || !state.matchup);
   summary.hidden = !showSummary;
   if (showSummary) {
     element('round-progress').textContent = `${state.comparisons} ${state.comparisons === 1 ? 'choice' : 'choices'} made`;
-    element('round-leaders').replaceChildren(...queue.slice(0, 3).map(book => make('li', '', book.title)));
+    element('round-leaders').replaceChildren(...queue.filter(book => !isHidden(book)).slice(0, 3).map(book => make('li', '', book.title)));
   }
   element('nav-count').textContent = String(queue.length);
   element('queue-count').textContent = `${queue.length} ${queue.length === 1 ? 'book' : 'books'}`;
@@ -279,11 +289,12 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
     const heading = !queue.length ? 'Your queue is empty' : queue.length === 1 ? 'One book is ready' : 'You’re all caught up';
     empty.append(make('strong', '', heading));
     let message = 'Refresh to discover more unstarted books.';
-    if (queue.length > 1) message = state.canRetry ? 'Revisit your skipped matchups whenever you’re ready.' : 'Your queue is ready to read. You can still move books or release held positions.';
+    if (state.canRetry) message = 'You can return skipped books to comparisons whenever you’re ready.';
+    else if (queue.length > 1) message = 'Your queue is ready to read. You can still move books or release held positions.';
     empty.append(document.createTextNode(message));
     if (state.canRetry) {
       empty.append(document.createElement('br'));
-      const retry = make('button', '', 'Revisit skipped matchups');
+      const retry = make('button', '', 'Resume skipped comparisons');
       retry.addEventListener('click', () => void action({ type: 'retry' }));
       empty.append(retry);
     }
@@ -294,7 +305,7 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
   queueList.replaceChildren(rows);
   animateQueue(positions);
   element('queue-empty').hidden = queue.length > 0;
-  element('queue-empty').textContent = state.lastSuccess ? 'No eligible books in the selected libraries.' : 'Your library will appear here after refresh.';
+  element('queue-empty').textContent = hiddenCount ? 'All books are hidden.' : state.lastSuccess ? 'No eligible books in the selected libraries.' : 'Your library will appear here after refresh.';
   const archive = element('archive-count');
   archive.hidden = !state.archived;
   archive.textContent = `${state.archived} ${state.archived === 1 ? 'book' : 'books'} archived · ranking history saved`;
@@ -365,13 +376,21 @@ async function refresh() {
 
 refreshButton.addEventListener('click', () => void refresh());
 undoButton.addEventListener('click', () => void action({ type: 'undo' }));
+toggleHidden.addEventListener('click', () => {
+  if (!state) return;
+  showHidden = !showHidden;
+  render(state);
+});
 skipButton.addEventListener('click', () => void action({ type: 'skip' }));
 element('cancel-move').addEventListener('click', () => dialog.close());
 element<HTMLFormElement>('move-form').addEventListener('submit', event => {
   event.preventDefault();
   if (movedId !== null && moveRank.reportValidity()) {
     dialog.close();
-    void action({ type: 'move', id: movedId, rank: Number(moveRank.value) });
+    if (!state) return;
+    // The store uses absolute positions, including hidden books.
+    const target = visibleQueue(state)[Number(moveRank.value) - 1];
+    if (target) void action({ type: 'move', id: movedId, rank: state.queue.indexOf(target) + 1 });
   }
 });
 

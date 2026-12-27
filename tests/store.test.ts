@@ -232,3 +232,22 @@ test('reset ranking clears all history and restores a fresh queue without changi
     assert(store.snapshot().queue.every(book => !book.pinned && book.comparisons === 0));
   } finally { store.close(); }
 });
+
+test('skip excludes both books in a mixed pair even after a new arrival', () => {
+  const store = new Store(':memory:', 'mock');
+  try {
+    store.sync([1, 2, 3].map(book));
+    const start = store.snapshot();
+    const voted = store.action(start.revision, { type: 'vote', winner: start.matchup![0] });
+    const skipped = store.action(voted.revision, { type: 'skip' });
+    assert.equal(skipped.matchup, null);
+    assert.deepEqual(skipped.queue.filter(b => b.skipped).map(b => b.comparisons).sort(), [0, 1]);
+    store.sync([1, 2, 3, 4].map(book));
+    const refreshed = store.snapshot();
+    assert.ok(refreshed.matchup?.includes(4));
+    assert.ok(refreshed.matchup?.every(id => !voted.matchup!.includes(id)));
+    const restored = store.action(refreshed.revision, { type: 'undo' });
+    assert.deepEqual(restored.matchup, voted.matchup);
+    assert.ok(restored.queue.every(b => !b.skipped));
+  } finally { store.close(); }
+});

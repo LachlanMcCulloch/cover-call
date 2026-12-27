@@ -154,8 +154,9 @@ export class Store {
   private history(round: number) {
     const counts = new Map<number, number>();
     const voted = new Set<string>();
+    const skippedBooks = new Set<number>();
     const skipped = new Set<string>();
-    const rows = this.db.prepare("SELECT kind,left_id,right_id,skip_round FROM events WHERE account_id=? AND undone=0 AND kind IN ('vote','skip') ORDER BY id").all(this.accountId) as unknown as Event[];
+    const rows = this.db.prepare("SELECT kind,left_id,right_id,skip_round FROM events WHERE account_id=? AND undone=0 AND kind IN ('vote','skip','skip_books') ORDER BY id").all(this.accountId) as unknown as Event[];
     let votes = 0;
     let recent: Pair | null = null;
     for (const event of rows) {
@@ -166,9 +167,13 @@ export class Store {
         voted.add(pairKey(a, b));
         counts.set(a, (counts.get(a) ?? 0) + 1);
         counts.set(b, (counts.get(b) ?? 0) + 1);
-      } else if (event.skip_round === round) skipped.add(pairKey(a, b));
+      } else if (event.skip_round === round) {
+        // Older skips deferred only the exact pair.
+        if (event.kind === 'skip') skipped.add(pairKey(a, b));
+        else skippedBooks.add(a).add(b);
+      }
     }
-    return { counts, voted, skipped, votes, recent };
+    return { counts, voted, skippedBooks, skipped, votes, recent };
   }
 
   private setPair(pair: Pair | null) {
@@ -176,8 +181,8 @@ export class Store {
   }
 
   private ensurePair(preferred: Pair | null) {
-    const queue = this.queue();
-    const { counts, voted, skipped, recent } = this.history(this.settings().skip_round);
+    const { counts, voted, skippedBooks, skipped, recent } = this.history(this.settings().skip_round);
+    const queue = this.queue().filter(book => !skippedBooks.has(book.id));
     const excluded = new Set([...voted, ...skipped]);
     if (preferred) {
       const a = queue.findIndex(b => b.id === preferred[0]);
@@ -228,12 +233,12 @@ export class Store {
   snapshot() {
     const settings = this.settings();
     const queue = this.queue();
-    const { counts, votes, voted, skipped, recent } = this.history(settings.skip_round);
+    const { counts, votes, voted, skippedBooks, skipped, recent } = this.history(settings.skip_round);
     const pair = this.currentPair(settings);
     return {
       revision: settings.revision,
       queue: queue.map(({ id, title, author, hasCover, coverVersion, pinned, libraryId }) => ({
-        id, title, author, libraryId, pinned: Boolean(pinned), comparisons: counts.get(id) ?? 0,
+        id, title, author, libraryId, skipped: skippedBooks.has(id), pinned: Boolean(pinned), comparisons: counts.get(id) ?? 0,
         cover: hasCover ? `/api/cover/${id}?v=${encodeURIComponent(coverVersion)}` : null,
       })),
       matchup: pair,
@@ -244,7 +249,7 @@ export class Store {
       stale: Boolean(settings.last_error),
       refreshError: settings.last_error,
       canUndo: Boolean(this.db.prepare('SELECT id FROM events WHERE account_id=? AND undone=0 ORDER BY id DESC LIMIT 1').get(this.accountId)),
-      canRetry: !pair && skipped.size > 0 && Boolean(choosePair(queue, counts, voted, recent)),
+      canRetry: !pair && (skipped.size > 0 || skippedBooks.size > 0) && Boolean(choosePair(queue, counts, voted, recent)),
     };
   }
 
@@ -334,7 +339,7 @@ export class Store {
             break;
         }
         this.db.prepare(`INSERT INTO events(account_id,kind,left_id,right_id,winner,prior_order,pin_id,prior_pin,skip_round)
-          VALUES(?,?,?,?,?,?,?,?,?)`).run(this.accountId, action.type, pair?.[0] ?? null, pair?.[1] ?? null, winner, JSON.stringify(previousOrder), pinId, priorPin, settings.skip_round);
+          VALUES(?,?,?,?,?,?,?,?,?)`).run(this.accountId, action.type === 'skip' ? 'skip_books' : action.type, pair?.[0] ?? null, pair?.[1] ?? null, winner, JSON.stringify(previousOrder), pinId, priorPin, settings.skip_round);
       }
       this.ensurePair(preferred);
       this.bump();
