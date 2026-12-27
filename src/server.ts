@@ -70,6 +70,11 @@ function parseAction(value: Record<string, unknown>): Action {
     case 'undo': return { type: 'undo' };
     case 'move': return { type: 'move', id: id('id'), rank: id('rank') };
     case 'release': return { type: 'release', id: id('id') };
+    case 'skip_one':
+    case 'remove':
+    case 'restore': return { type: value.type, id: id('id') };
+    case 'refine':
+    case 'pause': return { type: value.type };
     case 'retry': return { type: 'retry' };
     default: throw new ActionError('Unknown queue action.');
   }

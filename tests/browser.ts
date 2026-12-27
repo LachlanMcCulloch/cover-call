@@ -233,6 +233,26 @@ try {
   console.log('PASS phone viewport, authenticated covers, multi-page import, exclusions and one record per book');
   if (process.env.UI_SCREENSHOT) await browser.screenshot(process.env.UI_SCREENSHOT);
 
+  await browser.click('#cover-options button');
+  await browser.click('#skip-one');
+  await browser.waitQueue(initial.slice(1));
+  await browser.click('#skipped');
+  assert.deepEqual(await browser.queue(), [101]);
+  await browser.click('.queue-controls .book-options');
+  await browser.click('#remove-one');
+  await browser.idle();
+  await browser.click('#removed');
+  assert.deepEqual(await browser.queue(), [101]);
+  await browser.click('.queue-controls button');
+  await browser.waitQueue(initial);
+  for (let i = 0; i < 3; i++) {
+    await browser.click('#undo');
+    await browser.idle();
+  }
+  await browser.waitQueue(initial);
+  assert.deepEqual(await browser.pair(), [101, 102]);
+  console.log('PASS individual skip, remove, restore and undo from cover and queue');
+
   await browser.click('#quick');
   for (const selector of ['#skip', '#undo', '.book-choice:last-child', '#undo']) {
     await browser.click(selector);
@@ -319,10 +339,10 @@ try {
   assert((await browser.transitions()).some(transition => transition.phase === 'dealing' && transition.outgoing.length === 2 && transition.books.some(book => book.animated)), 'Skip advances with one continuous slide');
   assert.deepEqual(await browser.queue(), voted.filter(id => !afterVote.includes(id)));
   const nextPair = await browser.pair();
-  await browser.click('#toggle-hidden');
-  assert.deepEqual(await browser.queue(), voted);
+  await browser.click('#skipped');
+  assert.deepEqual(await browser.queue(), voted.filter(id => afterVote.includes(id)));
   assert.deepEqual(await browser.pair(), nextPair);
-  await browser.click('#toggle-hidden');
+  await browser.click('#ranked');
   assert.equal((await state()).comparisons, 1);
   await browser.click('#undo');
   await until(async () => JSON.stringify(await browser!.pair()) === JSON.stringify(afterVote), 'undo skip restores pair');
@@ -455,6 +475,30 @@ try {
   assert.equal((await state()).canUndo, false);
   assert(await browser.evaluate<boolean>('document.querySelector("#round-summary").hidden'));
   console.log('PASS reset requires typed confirmation and restarts rankings');
+
+  // Finish the first pass through the API, then continue through the UI.
+  let finished = await state();
+  for (let i = 0; finished.matchup && i < 40; i++) {
+    const response = await fetch(appURL + '/api/action', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'vote', winner: finished.matchup[0], revision: finished.revision })
+    });
+    assert(response.ok);
+    finished = await response.json();
+  }
+  assert(finished.canRefine);
+  await browser.reload();
+  await browser.waitQueue(finished.queue.map((book: { id: number }) => book.id));
+  await browser.click('#refine');
+  await until(async () => (await browser!.pair()).length === 2, 'refinement starts');
+  await browser.idle();
+  await browser.click('.book-choice:first-child');
+  await browser.idle();
+  assert.equal((await state()).comparisons, finished.comparisons + 1);
+  await browser.click('#pause');
+  await until(() => browser!.evaluate<boolean>('!!document.querySelector("#refine")'), 'refinement paused');
+  await browser.idle();
+  console.log('PASS continue from completed queue and pause after another vote');
 
   for (const event of browser.events) {
     if (event.method === 'Network.requestWillBeSent') {

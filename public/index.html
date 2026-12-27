@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#17191e">
   <title>Cover Call · Reading queue</title>
-  <link rel="stylesheet" href="/style.css?v=1.6.1">
-  <script type="module" src="/app.js?v=1.6.1"></script>
+  <link rel="stylesheet" href="/style.css?v=1.7.0">
+  <script type="module" src="/app.js?v=1.7.0"></script>
 </head>
 <body>
   <header class="site-header">
@@ -61,12 +61,14 @@
       <div id="sync-error" class="notice" role="status" hidden></div>
       <div class="intro">
         <div class="progress-row">
+          <button id="pause" hidden>Pause refinement</button>
           <strong id="progress"></strong>
           <button id="quick" type="button" disabled>Quick Five</button>
         </div>
         <h1 id="question">Which would you<br>read <span>first?</span></h1>
       </div>
       <div class="matchup-stage" id="matchup-stage">
+        <div id="cover-options"></div>
         <div id="matchup" class="matchup" aria-label="Current matchup">
           <div class="empty" aria-live="polite">Loading your reading queue…</div>
         </div>
@@ -74,7 +76,7 @@
       <p id="matchup-hint" class="matchup-hint" aria-live="polite">Tap either cover to choose.</p>
       <div class="match-actions">
         <button id="undo" type="button" disabled><span aria-hidden="true">↶</span> Undo</button>
-        <button id="skip" type="button" disabled>Skip matchup <span aria-hidden="true">→</span></button>
+        <button id="skip" type="button" disabled>Skip both <span aria-hidden="true">→</span></button>
       </div>
       <a id="podium" href="#queue" hidden>
         <span>Top three <span aria-hidden="true">›</span></span>
@@ -95,7 +97,11 @@
         </div>
         <a href="#queue" class="open-queue">View all <span aria-hidden="true">›</span></a>
       </div>
-      <button type="button" class="open-queue" id="toggle-hidden" aria-controls="queue-list" hidden></button>
+      <div id="shelves" role="group" aria-label="Queue view" hidden>
+        <button id="ranked" aria-pressed="true">Ranked</button>
+        <button id="skipped" aria-pressed="false">Skipped</button>
+        <button id="removed" aria-pressed="false">Removed</button>
+      </div>
       <ol id="queue-list" class="queue-list" aria-label="Ranked books"></ol>
       <p id="queue-empty" class="queue-empty">Your library will appear here after refresh.</p>
       <p id="archive-count" class="archive-count" hidden></p>
@@ -119,6 +125,14 @@
     </div>
     <button id="dismiss">Back to compare</button>
   </dialog>
+  <dialog id="book-options" aria-labelledby="options-title">
+    <h2 id="options-title"></h2>
+    <p>Skipped books can return together. Removed books stay out until you restore them individually. Your BookOrbit library stays unchanged.</p>
+    <p id="hold-warning" hidden>This will also release the held position.</p>
+    <button id="skip-one">Skip this book</button>
+    <button id="remove-one">Remove from queue</button>
+    <button id="cancel-options">Cancel</button>
+  </dialog>
   <dialog id="move-dialog" aria-labelledby="move-heading">
     <form id="move-form">
       <h2 id="move-heading">Move book</h2>
@@ -132,7 +146,7 @@
   <dialog id="reset-dialog" aria-labelledby="reset-heading" aria-describedby="reset-warning">
     <form id="reset-form" autocomplete="off">
       <h2 id="reset-heading">Are you absolutely sure?</h2>
-      <p id="reset-warning" class="reset-warning">This permanently removes all your votes, skipped matchups, manual rankings and held positions. You will start again with your current library. This cannot be undone.</p>
+      <p id="reset-warning" class="reset-warning">This permanently removes all your votes, skips, removals, manual rankings and held positions. You will start again with your current library. This cannot be undone.</p>
       <label for="reset-code">Cover Call settings code</label>
       <input id="reset-code" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off">
       <p class="dialog-note">Find the settings code in the Cover Call container logs.</p>

@@ -267,3 +267,19 @@ dialog input { width: 100%; font-size: 18px; padding: 11px; border: 1px solid #3
   .matchup-hint { margin: 8px 0; }
   #podium { margin-top: 10px; height: 84px; }
 }
+
+#shelves { display: flex; gap: 4px; margin-bottom: 12px; }
+#shelves button, #pause { font-size: 12px; font-weight: 600; background: transparent; color: var(--muted); border: 0; border-radius: 7px; padding: 10px 6px; }
+#shelves button { flex: 1; }
+#shelves button[aria-pressed=true], #pause { background: #2d2d3c; color: #c1bdfc; }
+.queue-controls { flex-direction: row; }
+.queue-controls .book-options { font-size: 13px; }
+#cover-options { position: absolute; z-index: 3; inset: 0 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; pointer-events: none; }
+#cover-options button { justify-self: end; width: 44px; height: 44px; border: 5px solid transparent; background: #17191ee6 padding-box; border-radius: 50%; font-size: 13px; pointer-events: auto; }
+#cover-options button:disabled { visibility: hidden; }
+#book-options h2 { overflow-wrap: anywhere; }
+#book-options p { color: var(--muted); font-size: 14px; line-height: 1.5; }
+#book-options button { display: block; width: 100%; margin-top: 8px; padding: 13px; border: 1px solid var(--line); border-radius: 8px; background: #282a34; font-weight: 600; }
+#book-options #remove-one { color: #ffb6ab; }
+#book-options #cancel-options { color: var(--muted); background: transparent; }
+@media (max-width: 420px) { .queue-controls:has(button:nth-child(3)) { display: grid; grid-template-columns: auto auto; } }

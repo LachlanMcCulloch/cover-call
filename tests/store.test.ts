@@ -214,7 +214,7 @@ test('reset ranking clears all history and restores a fresh queue without changi
     const initial = store.snapshot();
     store.action(initial.revision, { type: 'vote', winner: 2 });
     store.action(store.snapshot().revision, { type: 'skip' });
-    store.action(store.snapshot().revision, { type: 'move', id: 5, rank: 1 });
+    store.action(store.snapshot().revision, { type: 'move', id: 1, rank: 1 });
     store.sync([1, 2, 3, 4].map(book));
     const before = store.snapshot();
     assert.throws(() => store.resetRanking(initial.revision), ConflictError);
@@ -272,5 +272,58 @@ test('shuffle rests three pairs and avoids consecutive authors when alternatives
       if (recent.length > 3) recent.shift();
       store.action(revision, { type: 'vote', winner: matchup[0] });
     }
+  } finally { store.close(); }
+});
+
+test('individual exclusions persist, restore separately, and use visible ranks for moves', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'shelves-'));
+  const path = join(dir, 'queue.sqlite');
+  let store = new Store(path, 'mock');
+  const books = [1, 2, 3, 4, 5, 6].map(book);
+  try {
+    store.sync(books);
+    const voted = store.action(store.snapshot().revision, { type: 'vote', winner: 2 });
+    const skipped = store.action(voted.revision, { type: 'skip_one', id: 2 });
+    assert.equal(skipped.queue[0].skipped, true);
+    assert.equal(skipped.compared, 1);
+    const removed = store.action(skipped.revision, { type: 'remove', id: 1 });
+    store.close();
+    store = new Store(path, 'mock');
+    assert.deepEqual(store.snapshot(), removed);
+    store.sync(books.slice(1));
+    store.sync(books);
+    const moved = store.action(store.snapshot().revision, { type: 'move', id: 6, rank: 1 });
+    assert.equal(moved.queue.filter(b => !b.removed && !b.skipped)[0].id, 6);
+    assert(moved.queue.find(b => b.id === 1)?.removed);
+    const back = store.action(moved.revision, { type: 'restore', id: 2 });
+    assert.equal(back.compared, 1);
+    assert.equal(back.queue.find(b => b.id === 2)?.comparisons, 1);
+    assert(!back.matchup?.includes(1));
+    assert(store.action(back.revision, { type: 'undo' }).queue.find(b => b.id === 2)?.skipped);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('refinement continues beyond the first pass, respects exclusions, and can pause and resume', () => {
+  const store = new Store(':memory:', 'mock');
+  try {
+    store.sync([1, 2, 3, 4, 5, 6, 7, 8].map(book));
+    let s = store.action(store.snapshot().revision, { type: 'remove', id: 8 });
+    s = store.action(s.revision, { type: 'skip_one', id: 7 });
+    while (s.matchup) s = store.action(s.revision, { type: 'vote', winner: s.matchup[0] });
+    assert(s.canRefine && s.canRetry);
+    const first = s.comparisons;
+    s = store.action(s.revision, { type: 'refine' });
+    for (let i = 0; i < 40; i++) {
+      assert(s.refining && s.matchup && s.matchup.every(id => id < 7));
+      s = store.action(s.revision, { type: 'vote', winner: s.matchup[0] });
+    }
+    assert.equal(s.comparisons, first + 40);
+    const paused = store.action(s.revision, { type: 'pause' });
+    assert(!paused.refining && !paused.matchup && paused.canRefine);
+    assert.deepEqual(store.action(paused.revision, { type: 'undo' }).matchup, s.matchup);
+    const stopped = store.action(store.snapshot().revision, { type: 'pause' });
+    const resumed = store.action(stopped.revision, { type: 'retry' });
+    assert(!resumed.queue.some(b => b.skipped));
+    assert(resumed.queue.find(b => b.id === 8)?.removed);
   } finally { store.close(); }
 });

@@ -3,6 +3,7 @@ interface QueueBook {
   title: string;
   author: string;
   skipped: boolean;
+  removed: boolean;
   pinned: boolean;
   comparisons: number;
   cover: string | null;
@@ -20,6 +21,8 @@ interface State {
   refreshError: string | null;
   canUndo: boolean;
   canRetry: boolean;
+  canRefine: boolean;
+  refining: boolean;
 }
 
 function element<T extends HTMLElement>(id: string): T { return document.getElementById(id) as T; }
@@ -31,10 +34,9 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', tex
 }
 
 const matchup = element('matchup');
-const toggleHidden = element<HTMLButtonElement>('toggle-hidden');
-let showHidden = false;
-const isHidden = (book: QueueBook) => book.skipped && !book.comparisons;
-const visibleQueue = (current: State) => showHidden ? current.queue : current.queue.filter(book => !isHidden(book));
+const shelves = ['ranked', 'skipped', 'removed'] as const;
+let shelf: typeof shelves[number] = 'ranked';
+const visibleQueue = (current: State) => current.queue.filter(book => !book.skipped && !book.removed);
 const queueList = element<HTMLOListElement>('queue-list');
 const refreshButton = element<HTMLButtonElement>('refresh');
 const undoButton = element<HTMLButtonElement>('undo');
@@ -50,7 +52,7 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const hint = element('matchup-hint');
 const coverLoads = new WeakMap<HTMLImageElement, Promise<void>>();
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-type ActionPayload = { type: 'vote'; winner: number } | { type: 'skip' | 'undo' | 'retry' } | { type: 'move'; id: number; rank: number } | { type: 'release'; id: number };
+type ActionPayload = { type: 'vote'; winner: number } | { type: 'skip' | 'undo' | 'retry' | 'refine' | 'pause' } | { type: 'move'; id: number; rank: number } | { type: 'release' | 'remove' | 'restore' | 'skip_one'; id: number };
 
 function cover(book: QueueBook, large: boolean) {
   const frame = make('span', 'cover');
@@ -152,7 +154,12 @@ quick.onclick = () => {
 };
 element('again').onclick = () => { results.close(); round = []; progressDisplay(); };
 element('dismiss').onclick = () => results.close();
-element('see-queue').onclick = () => { results.close(); location.hash = 'queue'; element('queue').scrollIntoView(); };
+function showRanked() {
+  if (shelf !== 'ranked') element('ranked').click();
+  queueList.scrollTop = 0;
+}
+element('podium').onclick = showRanked;
+element('see-queue').onclick = () => { results.close(); showRanked(); location.hash = 'queue'; element('queue').scrollIntoView(); };
 
 function recordPick(payload: ActionPayload, before: State, next: State) {
   let pick: PickResult | null = null;
@@ -206,7 +213,7 @@ function controls() {
   refreshButton.setAttribute('aria-label', refreshing ? 'Refreshing library' : 'Refresh library');
   undoButton.disabled = busy || refreshing || !state?.canUndo;
   skipButton.disabled = busy || refreshing || !state?.matchup;
-  document.querySelectorAll<HTMLButtonElement>('.book-choice, .queue-controls button, .empty button').forEach(button => {
+  document.querySelectorAll<HTMLButtonElement>('.book-choice, .queue-controls button, .empty button, .book-options, #pause').forEach(button => {
     button.disabled = busy || refreshing;
   });
   renderStatus();
@@ -221,14 +228,39 @@ function openMove(book: QueueBook, rank: number) {
   moveRank.focus();
 }
 
+const options = element<HTMLDialogElement>('book-options');
+element('cancel-options').onclick = () => options.close();
+function optionsButton(book: QueueBook) {
+  const button = make('button', 'book-options', '•••');
+  button.setAttribute('aria-label', 'Options for ' + book.title);
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.onclick = () => {
+    element('options-title').textContent = book.title;
+    element('skip-one').hidden = book.skipped;
+    element('hold-warning').hidden = !book.pinned;
+    element('skip-one').onclick = () => { options.close(); void action({ type: 'skip_one', id: book.id }); };
+    element('remove-one').onclick = () => { options.close(); void action({ type: 'remove', id: book.id }); };
+    options.showModal();
+  };
+  return button;
+}
+
 function queueRow(book: QueueBook, index: number) {
   const row = make('li', 'queue-row');
   row.dataset.bookId = String(book.id);
   const meta = make('div', 'queue-meta');
   meta.append(make('span', 'queue-title', book.title), make('span', 'queue-author', book.author));
-  const labels = [book.pinned && 'Held in place', book.skipped && (isHidden(book) ? 'Hidden' : 'Skipped')].filter(Boolean);
-  if (labels.length) meta.append(make('span', book.pinned ? 'book-status manual' : 'book-status', labels.join(' · ')));
   const controls = make('div', 'queue-controls');
+  if (book.skipped || book.removed) {
+    const restore = make('button', '', 'Restore');
+    restore.setAttribute('aria-label', 'Restore ' + book.title);
+    restore.onclick = () => void action({ type: 'restore', id: book.id });
+    controls.append(restore);
+    if (book.skipped) controls.append(optionsButton(book));
+    row.append(make('span'), cover(book, false), meta, controls);
+    return row;
+  }
+  if (book.pinned) meta.append(make('span', 'book-status manual', 'Held in place'));
   const move = make('button', '', 'Move');
   move.type = 'button';
   move.setAttribute('aria-label', `Move ${book.title}`);
@@ -241,6 +273,7 @@ function queueRow(book: QueueBook, index: number) {
     release.addEventListener('click', () => void action({ type: 'release', id: book.id }));
     controls.append(release);
   }
+  controls.append(optionsButton(book));
   row.append(make('span', 'rank', String(index + 1)), cover(book, false), meta, controls);
   return row;
 }
@@ -336,23 +369,30 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
   state = next;
   const pairChanged = previousPair !== pairContent(state);
   resetTransition();
-  const hiddenCount = state.queue.filter(isHidden).length;
-  if (!hiddenCount) showHidden = false;
-  toggleHidden.hidden = !hiddenCount;
-  toggleHidden.textContent = showHidden ? 'Hide skipped books' : `Show hidden (${hiddenCount})`;
-  toggleHidden.setAttribute('aria-expanded', String(showHidden));
   const queue = visibleQueue(state);
+  const lists = { ranked: queue, skipped: state.queue.filter(b => b.skipped), removed: state.queue.filter(b => b.removed) };
+  if (!lists[shelf].length) shelf = 'ranked';
+  element('shelves').hidden = !lists.skipped.length && !lists.removed.length;
+  for (const key of shelves) {
+    const tab = element(key);
+    tab.hidden = key !== 'ranked' && !lists[key].length;
+    tab.textContent = key[0].toUpperCase() + key.slice(1) + ' (' + lists[key].length + ')';
+    tab.setAttribute('aria-pressed', String(shelf === key));
+  }
+  queueList.setAttribute('aria-label', shelf + ' books');
+  element('pause').hidden = !state.refining;
+  element('cover-options').replaceChildren(...(state.matchup ?? []).map(id => optionsButton(next.queue.find(b => b.id === id)!)));
   const summary = element('round-summary');
   const showSummary = state.comparisons > 0 && queue.length > 0 && (state.comparisons % 6 === 0 || !state.matchup);
   summary.hidden = !showSummary;
   if (showSummary) {
     element('round-progress').textContent = `${state.comparisons} ${state.comparisons === 1 ? 'choice' : 'choices'} made`;
-    element('round-leaders').replaceChildren(...queue.filter(book => !isHidden(book)).slice(0, 3).map(book => make('li', '', book.title)));
+    element('round-leaders').replaceChildren(...queue.slice(0, 3).map(book => make('li', '', book.title)));
   }
   element('nav-count').textContent = String(queue.length);
   element('queue-count').textContent = `${queue.length} ${queue.length === 1 ? 'book' : 'books'}`;
   progressDisplay();
-  podium(queue.filter(book => !isHidden(book)));
+  podium(queue);
   if (showSummary) element('podium').hidden = true;
   const held = queue.filter(book => book.pinned).length;
   const provisional = queue.filter(book => !book.pinned && !book.comparisons).length;
@@ -364,26 +404,35 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
   } else if (!state.matchup) {
     matchup.classList.remove('dealing');
     const empty = make('div', 'empty');
-    const heading = !queue.length ? 'Your queue is empty' : queue.length === 1 ? 'One book is ready' : 'You’re all caught up';
+    const heading = !queue.length ? 'Your queue is empty' : queue.length === 1 ? 'One book is ready' : state.canRefine ? 'Your queue is ranked' : 'No available pairs';
     empty.append(make('strong', '', heading));
     let message = 'Refresh to discover more unstarted books.';
-    if (state.canRetry) message = 'You can return skipped books to comparisons whenever you’re ready.';
+    if (state.canRefine) message = queue.length > 20
+      ? 'Keep comparing with a focus on your top 20. You can pause at any time.'
+      : 'Keep comparing your books, including rematches. You can pause at any time.';
+    else if (state.canRetry) message = 'You can return skipped books to comparisons whenever you’re ready.';
     else if (queue.length > 1) message = 'Your queue is ready to read. You can still move books or release held positions.';
     empty.append(document.createTextNode(message));
+    if (state.canRefine) {
+      const refine = make('button', '', 'Keep refining');
+      refine.id = 'refine';
+      refine.onclick = () => void action({ type: 'refine' });
+      empty.append(refine);
+    }
     if (state.canRetry) {
       empty.append(document.createElement('br'));
-      const retry = make('button', '', 'Resume skipped comparisons');
+      const retry = make('button', '', 'Restore all skipped books');
       retry.addEventListener('click', () => void action({ type: 'retry' }));
       empty.append(retry);
     }
     matchup.replaceChildren(empty);
   }
   const rows = document.createDocumentFragment();
-  queue.forEach((book, index) => rows.append(queueRow(book, index)));
+  lists[shelf].forEach((book, index) => rows.append(queueRow(book, index)));
   queueList.replaceChildren(rows);
   animateQueue(positions);
-  element('queue-empty').hidden = queue.length > 0;
-  element('queue-empty').textContent = hiddenCount ? 'All books are hidden.' : state.lastSuccess ? 'No eligible books in the selected libraries.' : 'Your library will appear here after refresh.';
+  element('queue-empty').hidden = lists[shelf].length > 0;
+  element('queue-empty').textContent = state.queue.length ? 'Your ranked queue is empty. Restore books from the lists above.' : state.lastSuccess ? 'No eligible books in the selected libraries.' : 'Your library will appear here after refresh.';
   const archive = element('archive-count');
   archive.hidden = !state.archived;
   archive.textContent = `${state.archived} ${state.archived === 1 ? 'book' : 'books'} archived · ranking history saved`;
@@ -433,6 +482,7 @@ async function action(payload: ActionPayload) {
     const before = state;
     render(next, prepared, positions);
     recordPick(payload, before, next);
+    if (!next.matchup && round) { round = null; progressDisplay(); }
     await finishEntrance(outgoing);
   } catch (error) {
     resetTransition();
@@ -456,11 +506,13 @@ async function refresh() {
 
 refreshButton.addEventListener('click', () => void refresh());
 undoButton.addEventListener('click', () => void action({ type: 'undo' }));
-toggleHidden.addEventListener('click', () => {
+element('pause').onclick = () => void action({ type: 'pause' });
+for (const key of shelves) element(key).onclick = () => {
   if (!state) return;
-  showHidden = !showHidden;
-  render(state);
-});
+  shelf = key;
+  queueList.scrollTop = 0;
+  render(state, undefined, new Map());
+};
 skipButton.addEventListener('click', () => void action({ type: 'skip' }));
 element('cancel-move').addEventListener('click', () => dialog.close());
 element<HTMLFormElement>('move-form').addEventListener('submit', event => {
@@ -468,9 +520,7 @@ element<HTMLFormElement>('move-form').addEventListener('submit', event => {
   if (movedId !== null && moveRank.reportValidity()) {
     dialog.close();
     if (!state) return;
-    // The store uses absolute positions, including hidden books.
-    const target = visibleQueue(state)[Number(moveRank.value) - 1];
-    if (target) void action({ type: 'move', id: movedId, rank: state.queue.indexOf(target) + 1 });
+    void action({ type: 'move', id: movedId, rank: Number(moveRank.value) });
   }
 });
 

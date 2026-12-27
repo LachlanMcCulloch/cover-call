@@ -6,7 +6,7 @@ type Pair = [number, number];
 type BookRow = Book & { position: number; active: number; pinned: number };
 type Settings = { revision: number; left_id: number | null; right_id: number | null; last_success: string | null; last_error: string | null; skip_round: number };
 type Event = { id: number; kind: string; left_id: number | null; right_id: number | null; winner: number | null; prior_order: string; pin_id: number | null; prior_pin: number | null; skip_round: number };
-export type Action = { type: 'vote'; winner: number } | { type: 'skip' } | { type: 'undo' } | { type: 'move'; id: number; rank: number } | { type: 'release'; id: number } | { type: 'retry' };
+export type Action = { type: 'vote'; winner: number } | { type: 'skip' } | { type: 'undo' } | { type: 'move'; id: number; rank: number } | { type: 'release'; id: number } | { type: 'retry' | 'refine' | 'pause' } | { type: 'skip_one' | 'remove' | 'restore'; id: number };
 export class ActionError extends Error {}
 export class ConflictError extends Error {}
 
@@ -24,11 +24,11 @@ export function savedSource(path: string): string | null {
 const pairKey = (a: number, b: number) => a < b ? `${a}:${b}` : `${b}:${a}`;
 
 /** Prefer fresh covers, then vary the challenge without changing rank order. */
-function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set<string>, recent: Pair[], skipped = new Set<number>()): Pair | null {
+function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set<string>, recent: Pair[], rematches?: Set<string>): Pair | null {
   const segments: BookRow[][] = [[]];
   for (const book of queue) {
     if (book.pinned) segments.push([]);
-    else if (!skipped.has(book.id)) segments.at(-1)!.push(book);
+    else segments.at(-1)!.push(book);
   }
   const cooldown = new Map<number, number>();
   recent.forEach((pair, i) => pair.forEach(id => cooldown.set(id, 3 ** i)));
@@ -41,17 +41,22 @@ function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set
   const bands = new Set(previous.map(band));
   const roll = Math.random();
   const target = roll < 0.7 ? 'near' : roll < 0.9 ? 'explore' : 'wild';
+  // Extra rounds usually focus on the top twenty, but keep the whole queue in play.
+  const focus = !!rematches && Math.random() < 0.65;
+  const preferNew = !!rematches && Math.random() < 0.9;
   let best: Pair | null = null;
   let score: number[] = [];
   let ties = 0;
 
   function consider(a: BookRow, b: BookRow, distance: number, size: number, discovery: boolean) {
     const left = counts.get(a.id) ?? 0, right = counts.get(b.id) ?? 0;
-    if ((left >= 3 && right >= 3) || excluded.has(pairKey(a.id, b.id))) return;
+    if ((!rematches && left >= 3 && right >= 3) || excluded.has(pairKey(a.id, b.id))) return;
     const kind = distance <= 2 ? 'near' : distance >= Math.ceil(size / 2) ? 'wild' : 'explore';
     const next = [
       (cooldown.get(a.id) ?? 0) + (cooldown.get(b.id) ?? 0),
       Number(authors.has(author(a))) + Number(authors.has(author(b))),
+      Number(focus && (ranks.get(a.id)! >= 20 || ranks.get(b.id)! >= 20)),
+      Number(preferNew && rematches?.has(pairKey(a.id, b.id))),
       discovery ? Number(size >= 4 && distance <= Math.ceil(size / 4)) : Number(kind !== target),
       left + right,
       Number(author(a) === author(b)),
@@ -90,7 +95,7 @@ function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set
   }
 
   const pools = segments.filter(s => s.length > 1);
-  if (!recent.length && !counts.size && pools.length) return [pools[0][0].id, pools[0][1].id];
+  if (!recent.length && !counts.size && pools.length && !excluded.size) return [pools[0][0].id, pools[0][1].id];
   const fresh = pools.map(s => s.filter(book => !counts.has(book.id)));
   for (const exhaustive of [false, true]) {
     for (const pool of fresh) scan(pool, true, exhaustive);
@@ -194,14 +199,32 @@ export class Store {
   }
 
   private history(round: number) {
+    const removed = new Set<number>();
+    let refining = false;
     const counts = new Map<number, number>();
     const voted = new Set<string>();
     const skippedBooks = new Set<number>();
     const skipped = new Set<string>();
-    const rows = this.db.prepare("SELECT kind,left_id,right_id,skip_round FROM events WHERE account_id=? AND undone=0 AND kind IN ('vote','skip','skip_books') ORDER BY id").all(this.accountId) as unknown as Event[];
+    const rows = this.db.prepare("SELECT kind,left_id,right_id,winner,skip_round FROM events WHERE account_id=? AND undone=0 AND kind IN ('vote','skip','skip_books','skip_one','remove','restore','refine','pause') ORDER BY id").all(this.accountId) as unknown as Event[];
     let votes = 0;
     const recent: Pair[] = [];
     for (const event of rows) {
+      // Replay per-book choices with the existing undo log. Single-book
+      // actions store their subject in winner, leaving the old pair intact.
+      if (event.kind === 'refine' || event.kind === 'pause') {
+        refining = event.kind === 'refine';
+        continue;
+      }
+      if (event.kind === 'remove' || event.kind === 'restore') {
+        skippedBooks.delete(event.winner!);
+        if (event.kind === 'remove') removed.add(event.winner!);
+        else removed.delete(event.winner!);
+        continue;
+      }
+      if (event.kind === 'skip_one') {
+        if (event.skip_round === round) skippedBooks.add(event.winner!);
+        continue;
+      }
       const a = event.left_id!, b = event.right_id!;
       recent.push([a, b]);
       if (recent.length > 3) recent.shift();
@@ -216,7 +239,8 @@ export class Store {
         else skippedBooks.add(a).add(b);
       }
     }
-    return { counts, voted, skippedBooks, skipped, votes, recent };
+    const eligible = (book: BookRow) => !skippedBooks.has(book.id) && !removed.has(book.id);
+    return { counts, voted, skippedBooks, removed, skipped, votes, recent, refining, eligible };
   }
 
   private setPair(pair: Pair | null) {
@@ -224,19 +248,19 @@ export class Store {
   }
 
   private ensurePair(preferred: Pair | null) {
-    const { counts, voted, skippedBooks, skipped, recent } = this.history(this.settings().skip_round);
-    const queue = this.queue();
-    const excluded = new Set([...voted, ...skipped]);
+    const { counts, voted, skipped, recent, refining, eligible } = this.history(this.settings().skip_round);
+    const queue = this.queue().filter(eligible);
+    const excluded = refining ? skipped : new Set([...voted, ...skipped]);
     if (preferred) {
       const a = queue.findIndex(b => b.id === preferred[0]);
       const b = queue.findIndex(b => b.id === preferred[1]);
-      if (!preferred.some(id => skippedBooks.has(id)) && a >= 0 && b >= 0 && a !== b && !excluded.has(pairKey(...preferred))
+      if (a >= 0 && b >= 0 && a !== b && !excluded.has(pairKey(...preferred))
           && !queue.slice(Math.min(a, b), Math.max(a, b) + 1).some(book => book.pinned)) {
         this.setPair(preferred);
         return;
       }
     }
-    this.setPair(choosePair(queue, counts, excluded, recent, skippedBooks));
+    this.setPair(choosePair(queue, counts, excluded, recent, refining ? voted : undefined));
   }
 
   private currentPair(settings: Settings): Pair | null {
@@ -276,23 +300,36 @@ export class Store {
   snapshot() {
     const settings = this.settings();
     const queue = this.queue();
-    const { counts, votes, voted, skippedBooks, skipped, recent } = this.history(settings.skip_round);
+    const { counts, votes, skippedBooks, skipped, removed, refining, eligible } = this.history(settings.skip_round);
     const pair = this.currentPair(settings);
+    const ranked = queue.filter(eligible);
+    // Old databases can contain skips for a specific pair instead of two books.
+    const hasRefinement = () => {
+      for (let i = 0; i < ranked.length; i++) {
+        if (ranked[i].pinned) continue;
+        for (let j = i + 1; j < ranked.length && !ranked[j].pinned; j++) {
+          if (!skipped.has(pairKey(ranked[i].id, ranked[j].id))) return true;
+        }
+      }
+      return false;
+    };
     return {
       revision: settings.revision,
       queue: queue.map(({ id, title, author, hasCover, coverVersion, pinned, libraryId }) => ({
-        id, title, author, libraryId, skipped: skippedBooks.has(id), pinned: Boolean(pinned), comparisons: counts.get(id) ?? 0,
+        id, title, author, libraryId, skipped: skippedBooks.has(id), removed: removed.has(id), pinned: Boolean(pinned), comparisons: counts.get(id) ?? 0,
         cover: hasCover ? `/api/cover/${id}?v=${encodeURIComponent(coverVersion)}` : null,
       })),
       matchup: pair,
       comparisons: votes,
-      compared: queue.filter(book => counts.has(book.id)).length,
+      compared: ranked.filter(book => counts.has(book.id)).length,
       archived: Number(this.db.prepare('SELECT COUNT(*) AS count FROM books WHERE account_id=? AND active=0').get(this.accountId)!.count),
       lastSuccess: settings.last_success,
       stale: Boolean(settings.last_error),
       refreshError: settings.last_error,
       canUndo: Boolean(this.db.prepare('SELECT id FROM events WHERE account_id=? AND undone=0 ORDER BY id DESC LIMIT 1').get(this.accountId)),
-      canRetry: !pair && (skipped.size > 0 || skippedBooks.size > 0) && Boolean(choosePair(queue, counts, voted, recent)),
+      refining,
+      canRefine: !pair && !refining && hasRefinement(),
+      canRetry: !pair && (skipped.size > 0 || queue.some(book => skippedBooks.has(book.id))),
     };
   }
 
@@ -331,7 +368,9 @@ export class Store {
       const settings = this.settings();
       if (revision !== settings.revision) throw new ConflictError('The queue changed. Please try again.');
       const pair = this.currentPair(settings);
-      const queue = this.queue();
+      const history = this.history(settings.skip_round);
+      const all = this.queue();
+      const queue = all.filter(history.eligible);
       let previousOrder: number[] = [];
       let pinId: number | null = null, priorPin: number | null = null, winner: number | null = null;
       let preferred = pair;
@@ -355,6 +394,30 @@ export class Store {
             preferred = null;
             break;
           }
+          case 'skip_one':
+          case 'remove':
+          case 'restore': {
+            const book = all.find(book => book.id === action.id);
+            if (!book || (action.type === 'restore' && history.eligible(book))
+                || (action.type === 'skip_one' && !history.eligible(book))
+                || (action.type === 'remove' && history.removed.has(book.id))) {
+              throw new ActionError('This book is not available for that action.');
+            }
+            winner = book.id;
+            if (book.pinned && action.type !== 'restore') {
+              pinId = book.id;
+              priorPin = book.pinned;
+              this.db.prepare('UPDATE books SET pinned=0 WHERE account_id=? AND id=?').run(this.accountId, pinId);
+            }
+            break;
+          }
+          case 'refine':
+            if (!this.snapshot().canRefine) throw new ActionError('There are no available pairs to refine.');
+            break;
+          case 'pause':
+            if (!history.refining) throw new ActionError('Refinement is not running.');
+            preferred = null;
+            break;
           case 'skip':
             if (!pair) throw new ActionError('There is no matchup to skip.');
             preferred = null;
