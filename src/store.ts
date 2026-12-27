@@ -111,6 +111,8 @@ function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set
       if (pool.length > 32 && pool.some(book => (counts.get(book.id) ?? 0) < 3)) scan(pool, false, true);
     }
   }
+  // Retrying the same skipped matchup should preserve its left and right covers.
+  if (best && last.length === 2 && last.includes(best[0]) && last.includes(best[1])) return [last[0], last[1]];
   return best && Math.random() < 0.5 ? [best[1], best[0]] : best;
 }
 
