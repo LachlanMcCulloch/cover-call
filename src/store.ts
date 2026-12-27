@@ -23,55 +23,95 @@ export function savedSource(path: string): string | null {
 
 const pairKey = (a: number, b: number) => a < b ? `${a}:${b}` : `${b}:${a}`;
 
-/** Discover new books in pairs, then refine nearby ranks. Each vote involves a
- * book with fewer than three comparisons, so useful votes remain bounded by
- * the size of a stable library. Manual anchors divide the eligible segments.
- */
-function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set<string>, recent: Pair | null): Pair | null {
+/** Prefer fresh covers, then vary the challenge without changing rank order. */
+function choosePair(queue: BookRow[], counts: Map<number, number>, excluded: Set<string>, recent: Pair[], skipped = new Set<number>()): Pair | null {
   const segments: BookRow[][] = [[]];
   for (const book of queue) {
     if (book.pinned) segments.push([]);
-    else segments.at(-1)!.push(book);
+    else if (!skipped.has(book.id)) segments.at(-1)!.push(book);
   }
-  const overlap = (a: number, b: number) => Number(recent?.includes(a) ?? false) + Number(recent?.includes(b) ?? false);
-  const pair = (a: BookRow, b: BookRow): Pair => a.position < b.position ? [a.id, b.id] : [b.id, a.id];
+  const cooldown = new Map<number, number>();
+  recent.forEach((pair, i) => pair.forEach(id => cooldown.set(id, 3 ** i)));
+  const last: number[] = recent.at(-1) ?? [];
+  const author = (book: BookRow) => book.author.trim().toLowerCase();
+  const previous = queue.filter(book => last.includes(book.id));
+  const authors = new Set(previous.map(author).filter(name => name !== 'unknown author'));
+  const ranks = new Map(queue.map((book, i) => [book.id, i]));
+  const band = (book: BookRow) => Math.floor(4 * ranks.get(book.id)! / queue.length);
+  const bands = new Set(previous.map(band));
+  const roll = Math.random();
+  const target = roll < 0.7 ? 'near' : roll < 0.9 ? 'explore' : 'wild';
+  let best: Pair | null = null;
+  let score: number[] = [];
+  let ties = 0;
 
-  // Give two unseen books a chance together before matching a newcomer with
-  // an established book. Prefer a completely fresh matchup after a vote or skip.
-  for (const unseenOnly of [true, false]) {
-    for (const avoidRecent of [true, false]) {
-      for (const segment of segments) {
-        const unseen = segment.filter(book => !counts.has(book.id));
-        const opponents = unseenOnly ? unseen : [...segment].sort((a, b) => (counts.get(a.id) ?? 0) - (counts.get(b.id) ?? 0));
-        for (const candidate of unseen) {
-          if (avoidRecent && recent?.includes(candidate.id)) continue;
-          for (const opponent of opponents) {
-            if (opponent.id === candidate.id || (avoidRecent && recent?.includes(opponent.id)) || excluded.has(pairKey(candidate.id, opponent.id))) continue;
-            return pair(candidate, opponent);
-          }
+  function consider(a: BookRow, b: BookRow, distance: number, size: number, discovery: boolean) {
+    const left = counts.get(a.id) ?? 0, right = counts.get(b.id) ?? 0;
+    if ((left >= 3 && right >= 3) || excluded.has(pairKey(a.id, b.id))) return;
+    const kind = distance <= 2 ? 'near' : distance >= Math.ceil(size / 2) ? 'wild' : 'explore';
+    const next = [
+      (cooldown.get(a.id) ?? 0) + (cooldown.get(b.id) ?? 0),
+      Number(authors.has(author(a))) + Number(authors.has(author(b))),
+      discovery ? Number(size >= 4 && distance <= Math.ceil(size / 4)) : Number(kind !== target),
+      left + right,
+      Number(author(a) === author(b)),
+      Number(bands.has(band(a))) + Number(bands.has(band(b))),
+    ];
+    // Compare priorities in order. A sparse library can relax any preference.
+    const diff = next.findIndex((value, i) => value !== score[i]);
+    if (diff < 0) {
+      ties++;
+      if (Math.random() >= 1 / ties) return;
+    } else {
+      if (next[diff] > score[diff]) return;
+      score = next;
+      ties = 1;
+    }
+    best = [a.id, b.id];
+  }
+
+  // Examine all small pools. For large pools sample wider opponents alongside
+  // neighbors, with a full fallback so exclusions cannot strand a valid pair.
+  function scan(pool: BookRow[], discovery: boolean, exhaustive: boolean) {
+    const n = pool.length;
+    for (let i = 0; i < n - 1; i++) {
+      const check = (j: number) => consider(pool[i], pool[j], j - i, n, discovery);
+      if (exhaustive || n <= 32) {
+        for (let j = i + 1; j < n; j++) check(j);
+      } else {
+        check(i + 1);
+        if (i + 2 < n) check(i + 2);
+        for (let k = 0; k < 16; k++) {
+          const j = Math.floor(Math.random() * n);
+          if (j > i + 2) check(j);
         }
       }
     }
   }
 
-  // Spread refinement across neighboring ranks, favoring under-compared books
-  // and avoiding the last two covers whenever there is another eligible pair.
-  let best: Pair | null = null;
-  let bestOverlap = Infinity, bestCount = Infinity;
-  for (const segment of segments) {
-    for (let i = 0; i + 1 < segment.length; i++) {
-      const a = segment[i].id, b = segment[i + 1].id;
-      const aCount = counts.get(a) ?? 0, bCount = counts.get(b) ?? 0;
-      if ((aCount >= 3 && bCount >= 3) || excluded.has(pairKey(a, b))) continue;
-      const shared = overlap(a, b), total = aCount + bCount;
-      if (shared < bestOverlap || (shared === bestOverlap && total < bestCount)) {
-        best = [a, b];
-        bestOverlap = shared;
-        bestCount = total;
+  const pools = segments.filter(s => s.length > 1);
+  if (!recent.length && !counts.size && pools.length) return [pools[0][0].id, pools[0][1].id];
+  const fresh = pools.map(s => s.filter(book => !counts.has(book.id)));
+  for (const exhaustive of [false, true]) {
+    for (const pool of fresh) scan(pool, true, exhaustive);
+    if (best || !fresh.some(pool => pool.length > 32)) break;
+  }
+  if (!best) {
+    pools.forEach((pool, i) => {
+      for (const newcomer of fresh[i]) {
+        for (const other of pool) {
+          if (counts.has(other.id)) consider(newcomer, other, 0, 0, true);
+        }
       }
+    });
+  }
+  if (!best) {
+    for (const pool of pools) scan(pool, false, false);
+    if (!best) for (const pool of pools) {
+      if (pool.length > 32 && pool.some(book => (counts.get(book.id) ?? 0) < 3)) scan(pool, false, true);
     }
   }
-  return best;
+  return best && Math.random() < 0.5 ? [best[1], best[0]] : best;
 }
 
 export const OWNER_ACCOUNT = 'owner';
@@ -158,10 +198,11 @@ export class Store {
     const skipped = new Set<string>();
     const rows = this.db.prepare("SELECT kind,left_id,right_id,skip_round FROM events WHERE account_id=? AND undone=0 AND kind IN ('vote','skip','skip_books') ORDER BY id").all(this.accountId) as unknown as Event[];
     let votes = 0;
-    let recent: Pair | null = null;
+    const recent: Pair[] = [];
     for (const event of rows) {
       const a = event.left_id!, b = event.right_id!;
-      recent = [a, b];
+      recent.push([a, b]);
+      if (recent.length > 3) recent.shift();
       if (event.kind === 'vote') {
         votes++;
         voted.add(pairKey(a, b));
@@ -182,18 +223,18 @@ export class Store {
 
   private ensurePair(preferred: Pair | null) {
     const { counts, voted, skippedBooks, skipped, recent } = this.history(this.settings().skip_round);
-    const queue = this.queue().filter(book => !skippedBooks.has(book.id));
+    const queue = this.queue();
     const excluded = new Set([...voted, ...skipped]);
     if (preferred) {
       const a = queue.findIndex(b => b.id === preferred[0]);
       const b = queue.findIndex(b => b.id === preferred[1]);
-      if (a >= 0 && b >= 0 && a !== b && !excluded.has(pairKey(...preferred))
+      if (!preferred.some(id => skippedBooks.has(id)) && a >= 0 && b >= 0 && a !== b && !excluded.has(pairKey(...preferred))
           && !queue.slice(Math.min(a, b), Math.max(a, b) + 1).some(book => book.pinned)) {
         this.setPair(preferred);
         return;
       }
     }
-    this.setPair(choosePair(queue, counts, excluded, recent));
+    this.setPair(choosePair(queue, counts, excluded, recent, skippedBooks));
   }
 
   private currentPair(settings: Settings): Pair | null {

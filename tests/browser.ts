@@ -304,7 +304,8 @@ try {
   const voteTransitions = await browser.transitions();
   assert(voteTransitions.some(transition => transition.phase === 'voting' && transition.books.some(book => book.id === 102 && book.chosen && book.animated) && transition.books.some(book => book.id === 101 && book.stationary && !book.animated)), 'Only the selected book receives the choice animation after the click');
   const afterVote = await browser.pair();
-  assert.deepEqual(afterVote, [103, 104], 'The next discovery matchup contains two entirely new books');
+  assert(afterVote.length === 2 && afterVote.every(id => initial.slice(2).includes(id)));
+  assert(Math.abs(initial.indexOf(afterVote[0]) - initial.indexOf(afterVote[1])) >= 3, 'Discovery mixes separated queue positions');
   assert(voteTransitions.some(transition => transition.phase === 'dealing' && transition.outgoing.join(',') === initial.slice(0, 2).join(',') && transition.books.map(book => book.id).join(',') === afterVote.join(',')), 'Incoming pair overlaps the intact outgoing pair while transitioning');
   assert(await browser.evaluate<boolean>('!document.querySelector(".outgoing-deck")'), 'Outgoing layer is removed after animation');
   assert(voteTransitions.some(transition => transition.phase === 'dealing' && transition.books.map(book => book.id).join(',') === afterVote.join(',') && transition.books.every(book => book.ready)), 'Incoming cover images are decoded before entrance');

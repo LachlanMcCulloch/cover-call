@@ -178,17 +178,20 @@ test('discovery rotates through unseen books and refinement avoids immediately r
   try {
     store.sync([1, 2, 3, 4, 5, 6, 7, 8].map(book));
     const seen = new Set<number>();
+    let prior: number[] = [];
+    const pairs = new Set<string>();
     for (let i = 0; i < 4; i++) {
       const snap = store.snapshot();
       assert(snap.matchup);
       assert(snap.matchup.every(id => !seen.has(id)), 'discovery shows two fresh covers');
+      if (i === 1 || i === 2) assert(Math.abs(snap.matchup[0] - snap.matchup[1]) > 1);
+      prior = snap.matchup;
+      pairs.add([...prior].sort((a, b) => a - b).join(':'));
       snap.matchup.forEach(id => seen.add(id));
       store.action(snap.revision, { type: 'vote', winner: snap.matchup[1] });
     }
     assert.equal(seen.size, 8);
     assert.equal(store.snapshot().compared, 8);
-    let prior = [7, 8];
-    const pairs = new Set(['1:2', '3:4', '5:6', '7:8']);
     for (let i = 0; i < 24 && store.snapshot().matchup; i++) {
       const snap = store.snapshot();
       const current = snap.matchup!;
@@ -249,5 +252,25 @@ test('skip excludes both books in a mixed pair even after a new arrival', () => 
     const restored = store.action(refreshed.revision, { type: 'undo' });
     assert.deepEqual(restored.matchup, voted.matchup);
     assert.ok(restored.queue.every(b => !b.skipped));
+  } finally { store.close(); }
+});
+
+test('shuffle rests three pairs and avoids consecutive authors when alternatives exist', () => {
+  const store = new Store(':memory:', 'mock');
+  try {
+    store.sync(Array.from({ length: 24 }, (_, i) => ({ ...book(i + 1), author: 'Writer ' + (i % 8) })));
+    const recent: number[][] = [];
+    for (let turn = 0; turn < 16; turn++) {
+      const { matchup, revision } = store.snapshot();
+      assert(matchup);
+      assert(matchup.every(id => !recent.flat().includes(id)));
+      if (turn < 6 || turn >= 12) {
+        const prior = recent.at(-1) ?? [];
+        assert(matchup.every(id => !prior.some(other => id % 8 === other % 8)));
+      }
+      recent.push(matchup);
+      if (recent.length > 3) recent.shift();
+      store.action(revision, { type: 'vote', winner: matchup[0] });
+    }
   } finally { store.close(); }
 });
