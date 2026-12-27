@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#17191e">
   <title>Cover Call · Reading queue</title>
-  <link rel="stylesheet" href="/style.css?v=setup">
-  <script type="module" src="/app.js?v=setup"></script>
+  <link rel="stylesheet" href="/style.css?v=1.5.0">
+  <script type="module" src="/app.js?v=1.5.0"></script>
 </head>
 <body>
   <header class="site-header">
@@ -61,8 +61,8 @@
       <div id="sync-error" class="notice" role="status" hidden></div>
       <div class="intro">
         <div class="progress-row">
-          <p id="progress">Preparing your queue…</p>
-          <progress id="compare-progress" value="0" max="1" aria-label="Books compared"></progress>
+          <strong id="progress"></strong>
+          <button id="quick" type="button" disabled>Quick Five</button>
         </div>
         <h1 id="question">Which would you<br>read <span>first?</span></h1>
       </div>
@@ -76,6 +76,10 @@
         <button id="undo" type="button" disabled><span aria-hidden="true">↶</span> Undo</button>
         <button id="skip" type="button" disabled>Skip matchup <span aria-hidden="true">→</span></button>
       </div>
+      <a id="podium" href="#queue" hidden>
+        <span>Top three <span aria-hidden="true">›</span></span>
+        <span id="leaders"></span>
+      </a>
       <p id="action-error" class="action-error" role="status" hidden></p>
       <aside id="round-summary" class="round-summary" aria-labelledby="round-heading" hidden>
         <p id="round-progress" class="round-progress"></p>
@@ -104,6 +108,17 @@
       <button id="settings-tab" type="button">Settings</button>
     </div>
   </nav>
+  <dialog id="results" aria-labelledby="result-title">
+    <small>Quick Five</small>
+    <h2 id="result-title"></h2>
+    <div id="highlight"></div>
+    <p id="stats"></p>
+    <div class="dialog-actions">
+      <button id="see-queue">View queue</button>
+      <button class="primary" id="again">Another five</button>
+    </div>
+    <button id="dismiss">Back to compare</button>
+  </dialog>
   <dialog id="move-dialog" aria-labelledby="move-heading">
     <form id="move-form">
       <h2 id="move-heading">Move book</h2>

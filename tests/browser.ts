@@ -224,7 +224,7 @@ try {
     const choices = [...document.querySelectorAll('#matchup button')];
     return choices.length === 2 && choices.every(button => button.matches('.book-choice') && button.querySelector('.cover').closest('button') === button && button.getAttribute('aria-label')) && !document.querySelector('#matchup .choose-label');
   })()`), 'Each cover is the accessible choice button, with no extra choice CTA');
-  assert(await browser.evaluate<boolean>('document.querySelector("#compare-progress").max === 10 && document.querySelector("#compare-progress").value === 0'));
+  assert(await browser.evaluate<boolean>('!document.querySelector("#compare-progress") && !document.querySelector("#progress").textContent'));
   await until(() => browser!.evaluate<boolean>('document.querySelector("#matchup").getAnimations({subtree:true}).every(animation => animation.playState !== "running")'), 'initial cover entrance completes');
   const calls = (await (await fetch(`${mockURL}/fixture`)).json() as any).calls;
   assert.deepEqual(calls.filter((c: any) => c.path === '/api/v1/libraries/1/books').map((c: any) => c.page), [0, 1, 2]);
@@ -232,6 +232,29 @@ try {
   assert(!calls.some((c: any) => c.path.includes('/libraries/3/')));
   console.log('PASS phone viewport, authenticated covers, multi-page import, exclusions and one record per book');
   if (process.env.UI_SCREENSHOT) await browser.screenshot(process.env.UI_SCREENSHOT);
+
+  await browser.click('#quick');
+  for (const selector of ['#skip', '#undo', '.book-choice:last-child', '#undo']) {
+    await browser.click(selector);
+    await browser.idle();
+  }
+  assert(await browser.evaluate<boolean>('document.querySelector("#progress").innerText.includes("0/5")'));
+  for (let i = 0; i < 5; i++) {
+    await browser.click('#matchup .book-choice:last-child');
+    await browser.idle();
+    assert(await browser.evaluate<boolean>('!!document.querySelector("#matchup-hint strong")'));
+    assert.equal(await browser.evaluate('document.querySelector("#leaders").firstChild.id'), 'leader-' + (await browser.queue())[0]);
+  }
+  assert(await browser.evaluate<boolean>('document.querySelector("#results").open && document.querySelector("#stats").innerText.includes("5 picks")'));
+  await browser.click('#again');
+  assert(await browser.evaluate<boolean>('document.querySelector("#progress").innerText.includes("0/5")'));
+  await browser.click('#quick');
+  for (let i = 0; i < 5; i++) {
+    await browser.click('#undo');
+    await browser.idle();
+  }
+  await browser.waitQueue(initial);
+  console.log('PASS vote feedback, podium, Quick Five recap and replay');
 
   // Navigate within the phone layout using its actual navigation controls.
   await browser.click('#queue-tab');
@@ -286,8 +309,7 @@ try {
   assert(await browser.evaluate<boolean>('!document.querySelector(".outgoing-deck")'), 'Outgoing layer is removed after animation');
   assert(voteTransitions.some(transition => transition.phase === 'dealing' && transition.books.map(book => book.id).join(',') === afterVote.join(',') && transition.books.every(book => book.ready)), 'Incoming cover images are decoded before entrance');
   assert(voteTransitions.some(transition => transition.phase === 'dealing' && transition.books.map(book => book.id).join(',') === afterVote.join(',') && transition.books.some(book => book.animated)), 'The next matchup animates into view');
-  const progress = await state();
-  assert(await browser.evaluate<boolean>(`document.querySelector('#compare-progress').value === ${progress.compared}`));
+  assert(await browser.evaluate<boolean>('!document.querySelector(".queue-row .book-status")'));
   console.log('PASS stable touch press, choice animation after release, and continuous matchup slide');
   await browser.evaluate('window.coverTransitions.length = 0');
   await browser.click('#skip');
@@ -376,6 +398,16 @@ try {
   console.log('PASS actual app process restart preserves queue, votes, manual pin, archive and current matchup');
 
   await browser.idle();
+  await browser.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+  assert(await browser.evaluate<boolean>(`(() => {
+    const list = document.querySelector('#queue-list');
+    list.scrollTop = list.scrollHeight;
+    const compare = document.querySelector("#compare");
+    if (compare.scrollHeight > compare.clientHeight) return false;
+    return list.scrollTop > 0 && document.documentElement.scrollHeight === innerHeight &&
+      list.lastElementChild.getBoundingClientRect().bottom <= document.querySelector('.main-nav').getBoundingClientRect().top;
+  })()`), 'Desktop queue scrolls independently above navigation');
+  await browser.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
   await browser.click('#settings-tab');
   await until(() => browser!.evaluate<boolean>('!document.querySelector("#setup").hidden'), 'settings screen');
   const settingsCode = await until(() => logs.join('').match(/Cover Call settings code: ([a-f0-9]{32})/g)?.at(-1)?.split(': ')[1], 'settings code');

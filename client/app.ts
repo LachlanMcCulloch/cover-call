@@ -88,7 +88,7 @@ function choice(book: QueueBook) {
   button.addEventListener('click', async event => {
     const keyboard = event.detail === 0;
     await action({ type: 'vote', winner: book.id });
-    if (keyboard) matchup.querySelector<HTMLButtonElement>('.book-choice')?.focus();
+    if (keyboard && !results.open) matchup.querySelector<HTMLButtonElement>('.book-choice')?.focus();
   });
   return button;
 }
@@ -116,7 +116,91 @@ function renderStatus() {
   }
 }
 
+const quick = element<HTMLButtonElement>('quick');
+const results = element<HTMLDialogElement>('results');
+type PickResult = { book: QueueBook; from: number; to: number };
+// Keep non-voting actions in the history so undo mirrors the server.
+let round: (PickResult | null)[] | null = null;
+
+function progressDisplay() {
+  if (!state) return;
+  element('progress').textContent = round ? `Quick Five · ${round.filter(Boolean).length}/5` : '';
+  quick.textContent = round ? 'End round' : 'Quick Five';
+}
+
+function summary(picks: PickResult[]) {
+  round = null;
+  const climbs = picks.filter(p => p.from > p.to);
+  const best = climbs.sort((a,b) => (b.from - b.to) - (a.from - a.to))[0] ?? picks[picks.length - 1];
+  element('result-title').textContent = picks.length === 5 ? 'Five picks in the books' : 'Round recap';
+  element('highlight').replaceChildren(cover(best.book, false),
+    make('small', '', climbs.length ? 'Biggest climb' : 'Last pick'),
+    make('strong', '', best.book.title),
+    make('span', '', climbs.length ? `↑ ${best.from - best.to} · #${best.from} → #${best.to}` : `Held #${best.to}`));
+  const entries = climbs.filter(p => p.from > 10 && p.to <= 10).length;
+  element('stats').textContent = `${picks.length} pick${picks.length === 1 ? '' : 's'} · ${climbs.length} climb${climbs.length === 1 ? '' : 's'}` +
+    (entries ? ` · ${entries} into the top 10` : '');
+  element('again').hidden = !state?.matchup;
+  results.showModal();
+}
+
+quick.onclick = () => {
+  const picks = round?.filter((p): p is PickResult => !!p);
+  if (picks?.length) summary(picks);
+  else round = round ? null : [];
+  progressDisplay();
+};
+element('again').onclick = () => { results.close(); round = []; progressDisplay(); };
+element('dismiss').onclick = () => results.close();
+element('see-queue').onclick = () => { results.close(); location.hash = 'queue'; element('queue').scrollIntoView(); };
+
+function recordPick(payload: ActionPayload, before: State, next: State) {
+  let pick: PickResult | null = null;
+  if (payload.type === 'vote') {
+    const from = visibleQueue(before).findIndex(b => b.id === payload.winner) + 1;
+    const to = visibleQueue(next).findIndex(b => b.id === payload.winner) + 1;
+    const book = visibleQueue(next)[to - 1];
+    pick = { book, from, to };
+    const badge = to === from ? `Held #${to}` : to === 1 ? 'New #1' :
+      from > 3 && to <= 3 ? 'New top 3' : from > 10 && to <= 10 ? 'New top 10' : `Now #${to}`;
+    hint.hidden = false;
+    hint.classList.add('selected');
+    hint.replaceChildren(make('span', '', book.title), make('strong', '', badge + (from > to ? ` · ↑ ${from - to}` : '')));
+  }
+  if (!round) return;
+  if (payload.type === 'undo') round.pop();
+  else round.push(pick);
+  const picks = round.filter((p): p is PickResult => !!p);
+  if (picks.length === 5 || (!next.matchup && picks.length)) summary(picks);
+  progressDisplay();
+}
+
+function podium(queue: QueueBook[]) {
+  const leaders = element('leaders');
+  element('podium').hidden = queue.length < 3;
+  const old = new Map(Array.from(leaders.children, el => [el.id, el.getBoundingClientRect().left]));
+  const cards = queue.slice(0, 3).map((book, index) => {
+    const card = make('span', 'leader');
+    card.id = 'leader-' + book.id;
+    card.title = `#${index + 1} · ${book.title}`;
+    card.setAttribute('aria-label', card.title);
+    card.append(cover(book, false), make('b', '', String(index + 1)));
+    return card;
+  });
+  leaders.replaceChildren(...cards);
+  if (!old.size || reducedMotion.matches) return;
+  for (const card of cards) {
+    const x = old.get(card.id);
+    const dx = x === undefined ? 0 : x - card.getBoundingClientRect().left;
+    if (dx || x === undefined) card.animate([
+      dx ? { transform: `translateX(${dx}px)` } : { opacity: 0, transform: 'translateY(12px)' },
+      { transform: 'none', opacity: 1 }
+    ], { duration: 460, easing: 'ease-out' });
+  }
+}
+
 function controls() {
+  quick.disabled = busy || refreshing || (!round && !state?.matchup);
   refreshButton.disabled = busy || refreshing;
   refreshButton.textContent = '↻';
   refreshButton.setAttribute('aria-label', refreshing ? 'Refreshing library' : 'Refresh library');
@@ -142,12 +226,8 @@ function queueRow(book: QueueBook, index: number) {
   row.dataset.bookId = String(book.id);
   const meta = make('div', 'queue-meta');
   meta.append(make('span', 'queue-title', book.title), make('span', 'queue-author', book.author));
-  const status = book.pinned ? 'manual' : book.comparisons ? 'compared' : 'provisional';
-  const badge = make('span', `book-status ${status}`);
-  const comparedLabel = book.comparisons ? `${book.comparisons} ${book.comparisons === 1 ? 'comparison' : 'comparisons'}` : 'Provisional';
-  const label = book.pinned ? `Held in place${book.comparisons ? ` · ${comparedLabel}` : ''}` : comparedLabel;
-  badge.append(make('i', `legend-dot ${status}`), document.createTextNode(book.skipped ? (isHidden(book) ? 'Hidden' : label + ' · Skipped') : label));
-  meta.append(badge);
+  const labels = [book.pinned && 'Held in place', book.skipped && (isHidden(book) ? 'Hidden' : 'Skipped')].filter(Boolean);
+  if (labels.length) meta.append(make('span', book.pinned ? 'book-status manual' : 'book-status', labels.join(' · ')));
   const controls = make('div', 'queue-controls');
   const move = make('button', '', 'Move');
   move.type = 'button';
@@ -271,11 +351,9 @@ function render(next: State, prepared?: HTMLButtonElement[], positions = queuePo
   }
   element('nav-count').textContent = String(queue.length);
   element('queue-count').textContent = `${queue.length} ${queue.length === 1 ? 'book' : 'books'}`;
-  const progress = element('progress');
-  progress.replaceChildren(make('strong', '', `${state.compared} of ${queue.length}`), document.createTextNode(' compared'));
-  const meter = element<HTMLProgressElement>('compare-progress');
-  meter.max = Math.max(queue.length, 1);
-  meter.value = state.compared;
+  progressDisplay();
+  podium(queue.filter(book => !isHidden(book)));
+  if (showSummary) element('podium').hidden = true;
   const held = queue.filter(book => book.pinned).length;
   const provisional = queue.filter(book => !book.pinned && !book.comparisons).length;
   element('queue-description').textContent = `${state.compared} compared · ${provisional} provisional${held ? ` · ${held} held` : ''}`;
@@ -317,7 +395,7 @@ async function json<T = State>(path: string, payload?: object) {
   const result = await response.json();
   if (!response.ok) {
     if (response.status === 401) location.assign('/account');
-    if (response.status === 409 && result.state) render(result.state);
+    if (response.status === 409 && result.state) { round = null; render(result.state); }
     throw new Error(result.error ?? 'Something went wrong.');
   }
   return result as T;
@@ -328,7 +406,7 @@ function showActionFeedback(payload: ActionPayload): Promise<void> {
   matchup.classList.remove('dealing');
   if (payload.type === 'vote') {
     hint.classList.add('selected');
-    hint.textContent = 'Selected';
+    hint.textContent = 'Saving…';
     matchup.classList.add('voting');
     matchup.querySelector<HTMLElement>(`.book-choice[data-book-id="${payload.winner}"]`)?.classList.add('chosen');
     duration = 200;
@@ -352,7 +430,9 @@ async function action(payload: ActionPayload) {
     const changed = pairContent(state) !== pairContent(next);
     const positions = queuePositions();
     outgoing = changed && state.matchup && !reducedMotion.matches ? retainOutgoing() : undefined;
+    const before = state;
     render(next, prepared, positions);
+    recordPick(payload, before, next);
     await finishEntrance(outgoing);
   } catch (error) {
     resetTransition();
@@ -502,6 +582,7 @@ librariesForm.addEventListener('submit', async event => {
     currentSettings = null;
     resetConnectionForm();
     libraryList.replaceChildren();
+    round = null;
     showSetup(false);
     render(next, await prepareChoices(next));
     await finishEntrance();
@@ -573,6 +654,7 @@ resetForm.addEventListener('submit', async event => {
     editingSettings = false;
     currentSettings = null;
     resetConnectionForm();
+    round = null;
     showSetup(false);
     render(next, await prepareChoices(next));
     await finishEntrance();
