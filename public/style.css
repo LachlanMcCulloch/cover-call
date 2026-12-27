@@ -23,6 +23,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 [hidden] { display: none !important; }
 .site-header { position: sticky; top: 0; z-index: 5; background: rgba(23,25,30,.96); border-bottom: 1px solid var(--line); padding-top: env(safe-area-inset-top); }
 .header-inner { min-height: 62px; max-width: 1000px; margin: 0 auto; padding: 10px 19px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.branding { flex: none; }
+.app-version { display: block; text-align: right; font-size: 11px; line-height: 13px; color: #a1a5b1; font-variant-numeric: tabular-nums; }
 .wordmark { display: flex; flex-shrink: 0; align-items: center; gap: 9px; font-size: 19px; font-weight: 670; letter-spacing: -.65px; }
 .mark { display: flex; align-items: center; justify-content: center; gap: 3px; width: 30px; height: 30px; background: #282936; border: 1px solid #3b3a4c; border-radius: 8px; }
 .mark i { width: 7px; height: 16px; border-radius: 2px; background: #b6b1fd; transform: rotate(-10deg); }

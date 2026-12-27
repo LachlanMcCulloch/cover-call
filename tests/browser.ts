@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createMock, MOCK_KEY, MOCK_READER_KEY } from '../fixtures/server.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const expectedVersion = 'v' + JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
 const chromePath = process.env.CHROME_PATH ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium');
 const tmp = mkdtempSync(join(tmpdir(), 'cover-call-ui-'));
 const profile = join(tmp, 'chrome');
@@ -215,6 +216,7 @@ try {
   await browser.waitQueue(initial);
   assert(await browser.evaluate<boolean>('document.querySelector("#setup").hidden && document.querySelector("#setup-key").value === "" && localStorage.length === 0 && sessionStorage.length === 0'));
   console.log('PASS phone setup wizard, invalid key, library selection and successful first import');
+  assert.equal(await browser.evaluate('document.querySelector(".app-version").innerText'), expectedVersion);
   assert.deepEqual(await browser.pair(), [101, 102]);
   assert(await browser.evaluate<boolean>('document.documentElement.scrollWidth === 390 && innerWidth === 390'));
   assert(await until(() => browser!.evaluate<boolean>('[...document.querySelectorAll(".book-choice img")].length === 2 && [...document.querySelectorAll(".book-choice img")].every(img => img.complete && img.naturalWidth > 0)'), 'both covers loaded'));
@@ -468,6 +470,7 @@ try {
   assert.equal((await fetch(`${appURL}/api/cover/101`)).status, 401);
   await browser.reload();
   await until(() => browser!.evaluate<boolean>('location.pathname === "/account" && !document.querySelector("#login-panel").hidden'), 'sign-in screen');
+  assert.equal(await browser.evaluate('document.querySelector(".app-version").innerText'), expectedVersion);
   await fillForm('login-form', { username: 'admin', password: adminPassword });
   await until(() => browser!.evaluate<boolean>('location.pathname === "/" && document.querySelector("#account-link") && !document.querySelector("#account-link").hidden'), 'owner queue');
   await browser.waitQueue(preUpgrade.queue.map((book: any) => book.id));

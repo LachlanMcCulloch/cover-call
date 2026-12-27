@@ -10,6 +10,7 @@ import { Accounts, sessionCookie, type Connection } from './accounts.ts';
 import { Store, ActionError, ConflictError, OWNER_ACCOUNT, savedSource, type Action } from './store.ts';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
+const appVersion: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/account', ['account.html', 'text/html; charset=utf-8']],
@@ -231,7 +232,7 @@ export function createApp(env: NodeJS.ProcessEnv = process.env) {
           const [file, type] = asset;
           const data = readFileSync(join(publicDir, file));
           res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
-          res.end(data);
+          res.end(file.endsWith('.html') ? data.toString('utf8').replace('{{version}}', appVersion) : data);
           return;
         }
       }
