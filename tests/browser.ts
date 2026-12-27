@@ -292,7 +292,12 @@ try {
   await until(async () => JSON.stringify(await browser!.pair()) !== JSON.stringify(afterVote), 'skip advances matchup');
   await browser.idle();
   assert((await browser.transitions()).some(transition => transition.phase === 'dealing' && transition.outgoing.length === 2 && transition.books.some(book => book.animated)), 'Skip advances with one continuous slide');
+  assert.deepEqual(await browser.queue(), voted.filter(id => !afterVote.includes(id)));
+  const nextPair = await browser.pair();
+  await browser.click('#toggle-hidden');
   assert.deepEqual(await browser.queue(), voted);
+  assert.deepEqual(await browser.pair(), nextPair);
+  await browser.click('#toggle-hidden');
   assert.equal((await state()).comparisons, 1);
   await browser.click('#undo');
   await until(async () => JSON.stringify(await browser!.pair()) === JSON.stringify(afterVote), 'undo skip restores pair');
